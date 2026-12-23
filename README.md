@@ -62,6 +62,14 @@ Every rendered invoice matches the **ExlAthena-Invoice-Template.xlsx** (`Invoice
 
 ---
 
+## Demo Login
+
+The login page has a **Try live demo (one click)** button, and `/login?demo=1` signs in automatically.
+
+- Create the demo user on a fresh setup (after `pnpm db:seed`): `pnpm db:seed:demo`
+- Credentials: `showcase@apexlabs.in` / `Showcase@2026!` (public demo only; see `src/lib/demo.ts`)
+- Hide the button on a real production tenant with `NEXT_PUBLIC_DEMO_LOGIN="false"`
+
 ## Docker Compose Stack (PostgreSQL 16 + MinIO S3 + Mailpit + Daily Backup)
 
 ```bash

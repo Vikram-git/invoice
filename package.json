@@ -12,6 +12,7 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:seed": "node --import tsx prisma/seed.ts",
+    "db:seed:demo": "node --import tsx prisma/seed-demo.ts",
     "db:local:start": "node --import tsx scripts/local-infra.ts start",
     "db:local:stop": "node --import tsx scripts/local-infra.ts stop",
     "db:backup": "bash scripts/backup-db.sh",

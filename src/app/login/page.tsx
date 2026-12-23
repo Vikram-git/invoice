@@ -1,13 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { signIn } from "next-auth/react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Button, Card, Input, Label } from "@/components/ui/primitives";
+import { DEMO_EMAIL, DEMO_LOGIN_ENABLED, DEMO_PASSWORD } from "@/lib/demo";
 
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const autoDemoStarted = useRef(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
@@ -15,15 +18,14 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function doSignIn(creds: { email: string; password: string; totpCode?: string }) {
     setError("");
     setLoading(true);
     try {
       const res = await signIn("credentials", {
-        email,
-        password,
-        totpCode,
+        email: creds.email,
+        password: creds.password,
+        totpCode: creds.totpCode ?? "",
         redirect: false
       });
 
@@ -48,6 +50,26 @@ export default function LoginPage() {
       setLoading(false);
     }
   }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await doSignIn({ email, password, totpCode });
+  }
+
+  async function handleDemo() {
+    setEmail(DEMO_EMAIL);
+    setPassword(DEMO_PASSWORD);
+    await doSignIn({ email: DEMO_EMAIL, password: DEMO_PASSWORD });
+  }
+
+  // /login?demo=1 signs in to the demo workspace automatically (handy for sharing a demo link).
+  useEffect(() => {
+    if (DEMO_LOGIN_ENABLED && searchParams.get("demo") === "1" && !autoDemoStarted.current) {
+      autoDemoStarted.current = true;
+      void handleDemo();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   return (
     <main className="min-h-screen bg-[#F4F6F9] flex items-center justify-center p-4">
@@ -125,6 +147,27 @@ export default function LoginPage() {
           </Button>
         </form>
 
+        {DEMO_LOGIN_ENABLED && (
+          <div className="mt-4">
+            <div className="flex items-center gap-3 text-[10px] uppercase tracking-wider text-[#5A6B80]">
+              <span className="h-px flex-1 bg-[#E3E8EF]" />
+              or
+              <span className="h-px flex-1 bg-[#E3E8EF]" />
+            </div>
+            <button
+              type="button"
+              onClick={handleDemo}
+              disabled={loading}
+              className="mt-3 w-full rounded-md border border-[#14B39A] bg-[#14B39A]/10 px-4 py-2 text-sm font-semibold text-[#0A2540] hover:bg-[#14B39A]/20 disabled:opacity-60"
+            >
+              {loading ? "Opening demo..." : "Try live demo (one click)"}
+            </button>
+            <p className="mt-2 text-center text-[11px] text-[#5A6B80]">
+              Explore with sample GST invoices. No signup needed.
+            </p>
+          </div>
+        )}
+
         <p className="mt-6 text-center text-xs text-[#5A6B80]">
           New business?{" "}
           <Link href="/signup" className="font-semibold text-[#0A2540] hover:underline">
@@ -133,5 +176,13 @@ export default function LoginPage() {
         </p>
       </Card>
     </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
   );
 }
