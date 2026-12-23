@@ -179,7 +179,11 @@ export async function POST(
     if (body.action === "share_link" || body.action === "share") {
       // Behind a tunnel/reverse proxy, nextUrl.origin is the internal address; prefer forwarded headers.
       const fwdHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-      const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+      const rawProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+      const isPublicHost = Boolean(
+        fwdHost && !fwdHost.startsWith("localhost") && !fwdHost.startsWith("127.0.0.1")
+      );
+      const fwdProto = isPublicHost ? "https" : rawProto || "http";
       const origin = fwdHost ? `${fwdProto}://${fwdHost}` : req.nextUrl.origin;
       const share = await runTenantAction(WRITE_ROLES, (c, tx) =>
         createInvoiceShareLink(tx, {

@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { Role } from "@prisma/client";
-import { prismaSystem } from "@/lib/db";
+import { prismaSystem, withCompanyRls } from "@/lib/db";
 import {
   ADMIN_ROLES,
   ALL_ROLES,
   jsonErrorResponse,
   requireAuthenticatedUser,
+  requireCompanyContext,
   runTenantAction
 } from "@/lib/rbac";
 import { jsonSafe } from "@/lib/serializers";
@@ -18,25 +19,24 @@ import { writeAuditLog } from "@/lib/audit";
 
 export async function GET() {
   try {
-    const data = await runTenantAction(ALL_ROLES, async (ctx, tx) => {
-      const [memberships, invitations] = await Promise.all([
-        prismaSystem.membership.findMany({
-          where: { companyId: ctx.companyId, isActive: true },
-          include: {
-            user: {
-              select: { id: true, name: true, email: true, totpEnabled: true }
-            }
-          },
-          orderBy: { createdAt: "asc" }
-        }),
-        tx.companyInvitation.findMany({
-          where: { companyId: ctx.companyId, acceptedAt: null },
-          orderBy: { createdAt: "desc" }
-        })
-      ]);
-      return { memberships, invitations };
+    // Query prismaSystem OUTSIDE withCompanyRls so single-connection pools (PGlite) never self-deadlock.
+    const ctx = await requireCompanyContext(ALL_ROLES);
+    const memberships = await prismaSystem.membership.findMany({
+      where: { companyId: ctx.companyId, isActive: true },
+      include: {
+        user: {
+          select: { id: true, name: true, email: true, totpEnabled: true }
+        }
+      },
+      orderBy: { createdAt: "asc" }
     });
-    return jsonSafe(data);
+    const invitations = await withCompanyRls(ctx.companyId, (tx) =>
+      tx.companyInvitation.findMany({
+        where: { companyId: ctx.companyId, acceptedAt: null },
+        orderBy: { createdAt: "desc" }
+      })
+    );
+    return jsonSafe({ memberships, invitations });
   } catch (err) {
     return jsonErrorResponse(err);
   }
@@ -86,36 +86,40 @@ export async function PATCH(req: NextRequest) {
       isActive?: boolean;
     };
 
-    const updated = await runTenantAction(["OWNER"], async (ctx, tx) => {
-      const target = await prismaSystem.membership.findFirst({
-        where: { id: body.membershipId, companyId: ctx.companyId }
-      });
-      if (!target) throw new Error("Member not found");
-      if (target.userId === ctx.userId && body.isActive === false) {
-        throw new Error("Owner cannot deactivate their own membership");
+    const ctx = await requireCompanyContext(["OWNER"]);
+    const target = await prismaSystem.membership.findFirst({
+      where: { id: body.membershipId, companyId: ctx.companyId }
+    });
+    if (!target) {
+      return NextResponse.json({ error: "Member not found" }, { status: 404 });
+    }
+    if (target.userId === ctx.userId && body.isActive === false) {
+      return NextResponse.json(
+        { error: "Owner cannot deactivate their own membership" },
+        { status: 400 }
+      );
+    }
+
+    const row = await prismaSystem.membership.update({
+      where: { id: target.id },
+      data: {
+        ...(body.role ? { role: body.role } : {}),
+        ...(body.isActive !== undefined ? { isActive: body.isActive } : {})
       }
+    });
 
-      const row = await prismaSystem.membership.update({
-        where: { id: target.id },
-        data: {
-          ...(body.role ? { role: body.role } : {}),
-          ...(body.isActive !== undefined ? { isActive: body.isActive } : {})
-        }
-      });
-
-      await writeAuditLog(tx, {
+    await withCompanyRls(ctx.companyId, (tx) =>
+      writeAuditLog(tx, {
         companyId: ctx.companyId,
         actorUserId: ctx.userId,
         action: "MEMBER_PERMISSION_UPDATED",
         entityType: "Membership",
         entityId: row.id,
         metadata: { role: row.role, isActive: row.isActive }
-      });
+      })
+    );
 
-      return row;
-    });
-
-    return jsonSafe({ membership: updated });
+    return jsonSafe({ membership: row });
   } catch (err) {
     return jsonErrorResponse(err);
   }

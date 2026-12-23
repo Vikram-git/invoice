@@ -173,12 +173,13 @@ export async function POST(req: NextRequest) {
       }
     });
 
+    const isHttps = (req.headers.get("x-forwarded-proto") || req.nextUrl.protocol).includes("https");
     const resp = NextResponse.json({ ok: true, companyId: newCompanyId }, { status: 201 });
     resp.cookies.set(ACTIVE_COMPANY_COOKIE, newCompanyId, {
       httpOnly: true,
       sameSite: "lax",
       path: "/",
-      secure: process.env.NODE_ENV === "production",
+      secure: isHttps,
       maxAge: 60 * 60 * 24 * 30
     });
     return resp;
@@ -199,12 +200,13 @@ export async function PATCH(req: NextRequest) {
       if (!target) {
         return NextResponse.json({ error: "Access denied" }, { status: 403 });
       }
+      const isHttps = (req.headers.get("x-forwarded-proto") || req.nextUrl.protocol).includes("https");
       const resp = NextResponse.json({ ok: true, companyId: target.companyId });
       resp.cookies.set(ACTIVE_COMPANY_COOKIE, target.companyId, {
         httpOnly: true,
         sameSite: "lax",
         path: "/",
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttps,
         maxAge: 60 * 60 * 24 * 30
       });
       return resp;

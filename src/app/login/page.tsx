@@ -112,6 +112,7 @@ function LoginForm() {
               <Label htmlFor="password">Password</Label>
               <Link
                 href="/reset-password"
+                prefetch={false}
                 className="text-xs text-[#14B39A] hover:underline"
               >
                 Forgot password?
@@ -170,7 +171,7 @@ function LoginForm() {
 
         <p className="mt-6 text-center text-xs text-[#5A6B80]">
           New business?{" "}
-          <Link href="/signup" className="font-semibold text-[#0A2540] hover:underline">
+          <Link href="/signup" prefetch={false} className="font-semibold text-[#0A2540] hover:underline">
             Create an account
           </Link>
         </p>
