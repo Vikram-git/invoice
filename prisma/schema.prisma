@@ -1,0 +1,806 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  ACCOUNTANT
+  VIEWER
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  SENT
+  PARTLY_PAID
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum NoteStatus {
+  DRAFT
+  ISSUED
+  CANCELLED
+}
+
+enum SalesDocType {
+  QUOTATION
+  PROFORMA
+}
+
+enum SalesDocStatus {
+  DRAFT
+  ISSUED
+  SENT
+  ACCEPTED
+  REJECTED
+  CONVERTED
+  EXPIRED
+}
+
+enum TaxRegime {
+  NONE
+  CGST_SGST
+  IGST
+  EXPORT_LUT
+}
+
+enum SeriesDocType {
+  INVOICE
+  CREDIT_NOTE
+  DEBIT_NOTE
+  QUOTATION
+  PROFORMA
+}
+
+enum ItemType {
+  SERVICE
+  GOODS
+}
+
+enum PaymentMethod {
+  NEFT
+  RTGS
+  IMPS
+  UPI
+  CHEQUE
+  CASH
+  GATEWAY
+  OTHER
+}
+
+enum RecurringFrequency {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+enum SubscriptionPlanTier {
+  STARTER
+  GROWTH
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+enum EInvoiceStatus {
+  NOT_APPLICABLE
+  PENDING
+  GENERATED
+  CANCELLED
+  FAILED
+}
+
+// ─── Global Reference Tables (Seeded from Lists sheet) ───
+
+model GstState {
+  code             String   @id @db.VarChar(2)
+  name             String   @unique @db.VarChar(100)
+  isUnionTerritory Boolean  @default(false)
+  isExportPseudo   Boolean  @default(false)
+  createdAt        DateTime @default(now())
+}
+
+model SacCode {
+  code              String   @id @db.VarChar(8)
+  itemType          ItemType @default(SERVICE)
+  description       String   @db.VarChar(255)
+  useFor            String?  @db.VarChar(500)
+  defaultGstRateBps Int      @default(1800)
+  createdAt         DateTime @default(now())
+}
+
+// ─── Identity, Auth & Multi-Company Membership ───
+
+model User {
+  id                  String    @id @default(uuid()) @db.Uuid
+  email               String    @unique @db.VarChar(255)
+  name                String    @db.VarChar(150)
+  passwordHash        String    @db.VarChar(255)
+  emailVerifiedAt     DateTime?
+  totpSecretEncrypted String?   @db.VarChar(512)
+  totpEnabled         Boolean   @default(false)
+  lastLoginAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  memberships Membership[]
+  auditLogs   AuditLog[]
+}
+
+model VerificationToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  email     String    @db.VarChar(255)
+  tokenHash String    @unique @db.VarChar(255)
+  purpose   String    @db.VarChar(32)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([email, purpose])
+}
+
+model Company {
+  id              String  @id @default(uuid()) @db.Uuid
+  slug            String  @unique @db.VarChar(80)
+  legalName       String  @db.VarChar(200)
+  addressLine1    String  @db.VarChar(200)
+  addressLine2    String  @db.VarChar(200)
+  stateName       String  @db.VarChar(100)
+  stateCode       String  @db.VarChar(2)
+  isGstRegistered Boolean @default(true)
+  gstin           String? @db.VarChar(15)
+  pan             String  @db.VarChar(10)
+  cin             String? @db.VarChar(21)
+  udyamNumber     String? @db.VarChar(30)
+  email           String  @db.VarChar(255)
+  website         String? @db.VarChar(255)
+  phone           String? @db.VarChar(40)
+
+  signingForText       String  @db.VarChar(220)
+  signatoryName        String? @db.VarChar(150)
+  signatoryDesignation String? @db.VarChar(150)
+  logoStorageKey       String? @db.VarChar(500)
+  signatureStorageKey  String? @db.VarChar(500)
+
+  bankAccountName   String  @db.VarChar(200)
+  bankName          String  @db.VarChar(150)
+  bankAccountNumber String  @db.VarChar(40)
+  bankIfsc          String  @db.VarChar(11)
+  bankBranch        String  @db.VarChar(200)
+  swiftCode         String? @db.VarChar(20)
+  upiId             String? @db.VarChar(100)
+  enablePaymentLink Boolean @default(false)
+  paymentMethods    Json?
+
+  invoicePrefix         String    @default("INV") @db.VarChar(8)
+  defaultGstRateBps     Int       @default(1800)
+  defaultDueDays        Int?      @default(15)
+  defaultReferenceLabel String    @default("PO / WO no.") @db.VarChar(40)
+  defaultTdsNote        String    @default("If TDS is deducted, please share Form 16A against our PAN.") @db.VarChar(300)
+  lutNumber             String?   @db.VarChar(60)
+  eInvoiceEnabled       Boolean   @default(false)
+  eInvoiceGspUsername   String?   @db.VarChar(120)
+  eInvoiceGspSecretEnc  String?   @db.VarChar(512)
+  eInvoiceNoticeAckAt   DateTime?
+  onboardingCompletedAt DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  memberships        Membership[]
+  invitations        CompanyInvitation[]
+  numberSeries       NumberSeries[]
+  customers          Customer[]
+  serviceItems       ServiceItem[]
+  invoices           Invoice[]
+  invoiceLines       InvoiceLine[]
+  payments           Payment[]
+  creditNotes        CreditNote[]
+  creditNoteLines    CreditNoteLine[]
+  debitNotes         DebitNote[]
+  debitNoteLines     DebitNoteLine[]
+  salesDocuments     SalesDocument[]
+  salesDocumentLines SalesDocumentLine[]
+  recurringSchedules RecurringInvoiceSchedule[]
+  shareLinks         DocumentShareLink[]
+  emailLogs          EmailDeliveryLog[]
+  reminderRules      PaymentReminderRule[]
+  expenses           Expense[]
+  subscription       CompanySubscription?
+  auditLogs          AuditLog[]
+}
+
+model Membership {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @db.Uuid
+  userId    String   @db.Uuid
+  role      Role
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, userId])
+  @@index([userId])
+}
+
+model CompanyInvitation {
+  id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @db.Uuid
+  email       String    @db.VarChar(255)
+  role        Role
+  tokenHash   String    @unique @db.VarChar(255)
+  invitedById String    @db.Uuid
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, email])
+}
+
+// ─── Per-Company Tenant Business Models (PostgreSQL RLS Protected) ───
+
+model NumberSeries {
+  id             String        @id @default(uuid()) @db.Uuid
+  companyId      String        @db.Uuid
+  docType        SeriesDocType @default(INVOICE)
+  financialYear  String        @db.VarChar(5)
+  prefix         String        @db.VarChar(10)
+  separator      String        @default("/") @db.VarChar(1)
+  paddingDigits  Int           @default(3)
+  startingNumber Int           @default(1)
+  nextNumber     Int           @default(1)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, docType, financialYear])
+}
+
+model Customer {
+  id                        String   @id @default(uuid()) @db.Uuid
+  companyId                 String   @db.Uuid
+  legalName                 String   @db.VarChar(200)
+  addressLine1              String   @db.VarChar(200)
+  addressLine2              String?  @db.VarChar(200)
+  addressLine3              String?  @db.VarChar(200)
+  country                   String   @default("India") @db.VarChar(80)
+  stateName                 String   @db.VarChar(100)
+  stateCode                 String   @db.VarChar(2)
+  defaultPlaceOfSupplyState String   @db.VarChar(100)
+  defaultPlaceOfSupplyCode  String   @db.VarChar(2)
+  gstin                     String?  @db.VarChar(15)
+  pan                       String?  @db.VarChar(10)
+  contactPerson             String?  @db.VarChar(150)
+  contactEmailOrPhone       String?  @db.VarChar(200)
+  email                     String?  @db.VarChar(255)
+  phone                     String?  @db.VarChar(40)
+  defaultCurrency           String   @default("INR") @db.VarChar(3)
+  defaultDueDays            Int?
+  isArchived                Boolean  @default(false)
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  company            Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoices           Invoice[]
+  creditNotes        CreditNote[]
+  debitNotes         DebitNote[]
+  salesDocuments     SalesDocument[]
+  recurringSchedules RecurringInvoiceSchedule[]
+
+  @@index([companyId, isArchived, legalName])
+  @@index([companyId, gstin])
+}
+
+model ServiceItem {
+  id               String   @id @default(uuid()) @db.Uuid
+  companyId        String   @db.Uuid
+  itemType         ItemType @default(SERVICE)
+  name             String   @db.VarChar(200)
+  description      String   @db.VarChar(500)
+  sacOrHsnCode     String   @db.VarChar(8)
+  defaultRatePaise BigInt
+  defaultQty       Decimal  @default(1) @db.Decimal(12, 4)
+  unit             String?  @db.VarChar(20)
+  taxRateBps       Int      @default(1800)
+  isArchived       Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoiceLines InvoiceLine[]
+
+  @@index([companyId, isArchived, name])
+}
+
+model Invoice {
+  id            String        @id @default(uuid()) @db.Uuid
+  companyId     String        @db.Uuid
+  customerId    String        @db.Uuid
+  status        InvoiceStatus @default(DRAFT)
+  financialYear String        @db.VarChar(5)
+  invoiceNumber String?       @db.VarChar(16)
+
+  invoiceDate          DateTime  @db.Date
+  dueDays              Int?
+  dueDate              DateTime? @db.Date
+  paymentTermsLineBox  String    @db.VarChar(100)
+  paymentTermsSentence String    @db.VarChar(250)
+  referenceLabel       String    @default("PO / WO no.") @db.VarChar(40)
+  poNumber             String?   @db.VarChar(100)
+  poDate               DateTime? @db.Date
+  projectName          String?   @db.VarChar(200)
+  reverseCharge        Boolean   @default(false)
+
+  placeOfSupplyState String    @db.VarChar(100)
+  placeOfSupplyCode  String    @db.VarChar(2)
+  taxRegime          TaxRegime
+  gstRateBps         Int       @default(1800)
+  hasMixedTaxRates   Boolean   @default(false)
+  hasLineDiscounts   Boolean   @default(false)
+  currencyCode       String    @default("INR") @db.VarChar(3)
+  exchangeRateInr    Decimal   @default(1) @db.Decimal(12, 4)
+  lutNumber          String?   @db.VarChar(60)
+
+  tdsNote    String? @db.VarChar(300)
+  otherNotes String? @db.VarChar(500)
+
+  // Accepted payment methods for this invoice (draft-editable; frozen into bankSnapshot on issue)
+  paymentMethods Json?
+
+  // Monetary totals stored in minor units (paise for INR, cents for FX)
+  subtotalGrossPaise  BigInt @default(0)
+  discountTotalPaise  BigInt @default(0)
+  taxableValuePaise   BigInt @default(0)
+  cgstPaise           BigInt @default(0)
+  sgstPaise           BigInt @default(0)
+  igstPaise           BigInt @default(0)
+  roundOffPaise       BigInt @default(0)
+  totalPaise          BigInt @default(0)
+  totalInrPaise       BigInt @default(0)
+  amountInWords       String @db.VarChar(500)
+
+  // Phase 2 Money Tracking
+  amountReceivedPaise BigInt @default(0)
+  tdsDeductedPaise    BigInt @default(0)
+  creditedPaise       BigInt @default(0)
+  debitedPaise        BigInt @default(0)
+  balanceDuePaise     BigInt @default(0)
+
+  // Immutable Issue Snapshots & Stored PDFs
+  issuedAt         DateTime?
+  issuedByUserId   String?   @db.Uuid
+  sentAt           DateTime?
+  issuerSnapshot   Json?
+  bankSnapshot     Json?
+  customerSnapshot Json?
+  termsSnapshot    Json?
+  originalPdfKey   String?   @db.VarChar(500)
+  duplicatePdfKey  String?   @db.VarChar(500)
+
+  cancelledAt        DateTime?
+  cancelledByUserId  String?   @db.Uuid
+  cancellationReason String?   @db.VarChar(500)
+
+  // Phase 5 E-Invoicing
+  eInvoiceStatus      EInvoiceStatus @default(NOT_APPLICABLE)
+  irn                 String?        @db.VarChar(64)
+  ackNo               String?        @db.VarChar(32)
+  ackDate             DateTime?
+  signedQrPayload     String?        @db.Text
+  eInvoiceCancelledAt DateTime?
+
+  duplicatedFromId    String?  @db.Uuid
+  recurringScheduleId String?  @db.Uuid
+  createdByUserId     String   @db.Uuid
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  company     Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer    Customer            @relation(fields: [customerId], references: [id])
+  lines       InvoiceLine[]
+  payments    Payment[]
+  creditNotes CreditNote[]
+  debitNotes  DebitNote[]
+  shareLinks  DocumentShareLink[]
+  emailLogs   EmailDeliveryLog[]
+
+  @@unique([companyId, financialYear, invoiceNumber])
+  @@index([companyId, status, invoiceDate(sort: Desc)])
+  @@index([companyId, customerId, invoiceDate(sort: Desc)])
+  @@index([companyId, invoiceNumber])
+  @@index([companyId, poNumber])
+  @@index([companyId, projectName])
+}
+
+model InvoiceLine {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyId       String   @db.Uuid
+  invoiceId       String   @db.Uuid
+  serviceItemId   String?  @db.Uuid
+  lineNumber      Int
+  itemType        ItemType @default(SERVICE)
+  description     String   @db.VarChar(500)
+  sacOrHsnCode    String   @db.VarChar(8)
+  unit            String?  @db.VarChar(20)
+  quantity        Decimal  @db.Decimal(12, 4)
+  unitRatePaise   BigInt
+  grossPaise      BigInt   @default(0)
+  discountPaise   BigInt   @default(0)
+  lineAmountPaise BigInt
+  taxRateBps      Int      @default(1800)
+  cgstPaise       BigInt   @default(0)
+  sgstPaise       BigInt   @default(0)
+  igstPaise       BigInt   @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice     Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  serviceItem ServiceItem? @relation(fields: [serviceItemId], references: [id], onDelete: SetNull)
+
+  @@unique([invoiceId, lineNumber])
+  @@index([companyId, invoiceId])
+}
+
+model Payment {
+  id                  String        @id @default(uuid()) @db.Uuid
+  companyId           String        @db.Uuid
+  invoiceId           String        @db.Uuid
+  paymentDate         DateTime      @db.Date
+  amountReceivedPaise BigInt
+  tdsDeductedPaise    BigInt        @default(0)
+  method              PaymentMethod @default(NEFT)
+  referenceNumber     String?       @db.VarChar(120)
+  notes               String?       @db.VarChar(500)
+  recordedByUserId    String        @db.Uuid
+  isVoided            Boolean       @default(false)
+  voidReason          String?       @db.VarChar(300)
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, invoiceId, paymentDate])
+}
+
+model CreditNote {
+  id                String     @id @default(uuid()) @db.Uuid
+  companyId         String     @db.Uuid
+  invoiceId         String     @db.Uuid
+  customerId        String     @db.Uuid
+  status            NoteStatus @default(DRAFT)
+  financialYear     String     @db.VarChar(5)
+  creditNoteNumber  String?    @db.VarChar(16)
+  issueDate         DateTime   @db.Date
+  reason            String     @db.VarChar(500)
+  adjustGst         Boolean    @default(true)
+  taxRegime         TaxRegime
+  gstRateBps        Int
+  taxableValuePaise BigInt     @default(0)
+  cgstPaise         BigInt     @default(0)
+  sgstPaise         BigInt     @default(0)
+  igstPaise         BigInt     @default(0)
+  roundOffPaise     BigInt     @default(0)
+  totalPaise        BigInt     @default(0)
+  amountInWords     String     @db.VarChar(500)
+  snapshot          Json?
+  pdfStorageKey     String?    @db.VarChar(500)
+  issuedAt          DateTime?
+  issuedByUserId    String?    @db.Uuid
+  cancelledAt       DateTime?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  company  Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice  Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  customer Customer         @relation(fields: [customerId], references: [id])
+  lines    CreditNoteLine[]
+
+  @@unique([companyId, financialYear, creditNoteNumber])
+  @@index([companyId, invoiceId])
+}
+
+model CreditNoteLine {
+  id              String @id @default(uuid()) @db.Uuid
+  companyId       String @db.Uuid
+  creditNoteId    String @db.Uuid
+  lineNumber      Int
+  description     String @db.VarChar(500)
+  sacOrHsnCode    String @db.VarChar(8)
+  quantity        Decimal @db.Decimal(12, 4)
+  unitRatePaise   BigInt
+  lineAmountPaise BigInt
+  taxRateBps      Int    @default(1800)
+
+  company    Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  creditNote CreditNote @relation(fields: [creditNoteId], references: [id], onDelete: Cascade)
+
+  @@unique([creditNoteId, lineNumber])
+  @@index([companyId, creditNoteId])
+}
+
+model DebitNote {
+  id                String     @id @default(uuid()) @db.Uuid
+  companyId         String     @db.Uuid
+  invoiceId         String     @db.Uuid
+  customerId        String     @db.Uuid
+  status            NoteStatus @default(DRAFT)
+  financialYear     String     @db.VarChar(5)
+  debitNoteNumber   String?    @db.VarChar(16)
+  issueDate         DateTime   @db.Date
+  reason            String     @db.VarChar(500)
+  adjustGst         Boolean    @default(true)
+  taxRegime         TaxRegime
+  gstRateBps        Int
+  taxableValuePaise BigInt     @default(0)
+  cgstPaise         BigInt     @default(0)
+  sgstPaise         BigInt     @default(0)
+  igstPaise         BigInt     @default(0)
+  roundOffPaise     BigInt     @default(0)
+  totalPaise        BigInt     @default(0)
+  amountInWords     String     @db.VarChar(500)
+  snapshot          Json?
+  pdfStorageKey     String?    @db.VarChar(500)
+  issuedAt          DateTime?
+  issuedByUserId    String?    @db.Uuid
+  cancelledAt       DateTime?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  company  Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice  Invoice         @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  customer Customer        @relation(fields: [customerId], references: [id])
+  lines    DebitNoteLine[]
+
+  @@unique([companyId, financialYear, debitNoteNumber])
+  @@index([companyId, invoiceId])
+}
+
+model DebitNoteLine {
+  id              String  @id @default(uuid()) @db.Uuid
+  companyId       String  @db.Uuid
+  debitNoteId     String  @db.Uuid
+  lineNumber      Int
+  description     String  @db.VarChar(500)
+  sacOrHsnCode    String  @db.VarChar(8)
+  quantity        Decimal @db.Decimal(12, 4)
+  unitRatePaise   BigInt
+  lineAmountPaise BigInt
+  taxRateBps      Int     @default(1800)
+
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  debitNote DebitNote @relation(fields: [debitNoteId], references: [id], onDelete: Cascade)
+
+  @@unique([debitNoteId, lineNumber])
+  @@index([companyId, debitNoteId])
+}
+
+// ─── Phase 3: Quotations / Proformas, Recurring, Sharing & Reminders ───
+
+model SalesDocument {
+  id                 String         @id @default(uuid()) @db.Uuid
+  companyId          String         @db.Uuid
+  customerId         String         @db.Uuid
+  docType            SalesDocType
+  status             SalesDocStatus @default(DRAFT)
+  financialYear      String         @db.VarChar(5)
+  documentNumber     String?        @db.VarChar(16)
+  issueDate          DateTime       @db.Date
+  validUntilDate     DateTime?      @db.Date
+  projectName        String?        @db.VarChar(200)
+  poNumber           String?        @db.VarChar(100)
+  placeOfSupplyState String         @db.VarChar(100)
+  placeOfSupplyCode  String         @db.VarChar(2)
+  taxRegime          TaxRegime
+  gstRateBps         Int            @default(1800)
+  currencyCode       String         @default("INR") @db.VarChar(3)
+  notes              String?        @db.VarChar(500)
+  taxableValuePaise  BigInt         @default(0)
+  cgstPaise          BigInt         @default(0)
+  sgstPaise          BigInt         @default(0)
+  igstPaise          BigInt         @default(0)
+  roundOffPaise      BigInt         @default(0)
+  totalPaise         BigInt         @default(0)
+  amountInWords      String         @db.VarChar(500)
+  snapshot           Json?
+  pdfStorageKey      String?        @db.VarChar(500)
+  convertedInvoiceId String?        @db.Uuid
+  createdByUserId    String         @db.Uuid
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  company  Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer Customer            @relation(fields: [customerId], references: [id])
+  lines    SalesDocumentLine[]
+
+  @@unique([companyId, docType, financialYear, documentNumber])
+  @@index([companyId, docType, status])
+}
+
+model SalesDocumentLine {
+  id              String        @id @default(uuid()) @db.Uuid
+  companyId       String        @db.Uuid
+  salesDocumentId String        @db.Uuid
+  lineNumber      Int
+  itemType        ItemType      @default(SERVICE)
+  description     String        @db.VarChar(500)
+  sacOrHsnCode    String        @db.VarChar(8)
+  quantity        Decimal       @db.Decimal(12, 4)
+  unitRatePaise   BigInt
+  discountPaise   BigInt        @default(0)
+  lineAmountPaise BigInt
+  taxRateBps      Int           @default(1800)
+
+  company       Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  salesDocument SalesDocument @relation(fields: [salesDocumentId], references: [id], onDelete: Cascade)
+
+  @@unique([salesDocumentId, lineNumber])
+  @@index([companyId, salesDocumentId])
+}
+
+model RecurringInvoiceSchedule {
+  id                 String             @id @default(uuid()) @db.Uuid
+  companyId          String             @db.Uuid
+  customerId         String             @db.Uuid
+  name               String             @db.VarChar(180)
+  frequency          RecurringFrequency @default(MONTHLY)
+  nextRunDate        DateTime           @db.Date
+  endDate            DateTime?          @db.Date
+  dueDays            Int?               @default(15)
+  projectName        String?            @db.VarChar(200)
+  poNumber           String?            @db.VarChar(100)
+  gstRateBps         Int                @default(1800)
+  linesTemplate      Json
+  isActive           Boolean            @default(true)
+  lastGeneratedAt    DateTime?
+  generatedCount     Int                @default(0)
+  createdByUserId    String             @db.Uuid
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@index([companyId, isActive, nextRunDate])
+}
+
+model DocumentShareLink {
+  id                  String    @id @default(uuid()) @db.Uuid
+  companyId           String    @db.Uuid
+  invoiceId           String    @db.Uuid
+  tokenHash           String    @unique @db.VarChar(255)
+  expiresAt           DateTime
+  allowPaymentLink    Boolean   @default(false)
+  revokedAt           DateTime?
+  viewCount           Int       @default(0)
+  lastViewedAt        DateTime?
+  createdByUserId     String    @db.Uuid
+  createdAt           DateTime  @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, invoiceId])
+}
+
+model EmailDeliveryLog {
+  id                String   @id @default(uuid()) @db.Uuid
+  companyId         String   @db.Uuid
+  invoiceId         String?  @db.Uuid
+  category          String   @db.VarChar(40) // INVOICE, REMINDER, STATEMENT, QUOTE
+  recipientEmail    String   @db.VarChar(255)
+  subject           String   @db.VarChar(300)
+  status            String   @db.VarChar(24) // SENT, FAILED
+  providerMessageId String?  @db.VarChar(200)
+  errorMessage      String?  @db.VarChar(500)
+  reminderKey       String?  @db.VarChar(120)
+  triggeredByUserId String?  @db.Uuid
+  createdAt         DateTime @default(now())
+
+  company Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt(sort: Desc)])
+  @@index([companyId, invoiceId, reminderKey])
+}
+
+model PaymentReminderRule {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @db.Uuid
+  label       String   @db.VarChar(100)
+  daysOffset  Int      // e.g. -3 (3 days before due), 0 (on due), 7 (7 days overdue)
+  isEnabled   Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, daysOffset])
+}
+
+// ─── Phase 4: Expenses, Subscriptions & Audit Log ───
+
+model Expense {
+  id                 String        @id @default(uuid()) @db.Uuid
+  companyId          String        @db.Uuid
+  expenseDate        DateTime      @db.Date
+  vendorName         String        @db.VarChar(200)
+  vendorGstin        String?       @db.VarChar(15)
+  category           String        @db.VarChar(80)
+  description        String        @db.VarChar(500)
+  sacOrHsnCode       String?       @db.VarChar(8)
+  taxableAmountPaise BigInt
+  gstRateBps         Int           @default(1800)
+  gstAmountPaise     BigInt        @default(0)
+  totalAmountPaise   BigInt
+  itcEligible        Boolean       @default(true)
+  paymentMethod      PaymentMethod @default(NEFT)
+  referenceNumber    String?       @db.VarChar(100)
+  receiptStorageKey  String?       @db.VarChar(500)
+  recordedByUserId   String        @db.Uuid
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, expenseDate(sort: Desc)])
+}
+
+model CompanySubscription {
+  id                    String               @id @default(uuid()) @db.Uuid
+  companyId             String               @unique @db.Uuid
+  plan                  SubscriptionPlanTier @default(GROWTH)
+  status                SubscriptionStatus   @default(ACTIVE)
+  billingCycle          String               @default("ANNUAL") @db.VarChar(20)
+  pricePaise            BigInt               @default(1199900)
+  seatLimit             Int                  @default(10)
+  invoicesPerMonthLimit Int                  @default(500)
+  currentPeriodStart    DateTime
+  currentPeriodEnd      DateTime
+  externalSubscriptionId String?             @db.VarChar(120)
+  billingHistory        Json?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String   @db.VarChar(80)
+  entityType  String   @db.VarChar(50)
+  entityId    String   @db.VarChar(64)
+  metadata    Json?
+  ipAddress   String?  @db.VarChar(64)
+  userAgent   String?  @db.VarChar(512)
+  createdAt   DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  actor   User?   @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt(sort: Desc)])
+  @@index([companyId, entityType, entityId])
+}

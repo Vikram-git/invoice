@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+.pnp
+.pnp.js
+
+# Next.js build
+.next/
+out/
+build/
+
+# Local runtime data (embedded postgres, minio local data, mail sink)
+.data/
+storage-local/
+
+# Environment variables & secrets (keep .env.example committed)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Testing & Playwright artifacts
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# Logs & OS
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.DS_Store
+*.tsbuildinfo
+next-env.d.ts
