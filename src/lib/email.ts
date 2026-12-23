@@ -9,6 +9,8 @@ export interface SendEmailInput {
   subject: string;
   html: string;
   text: string;
+  /** Never deliver externally; capture in the local outbox only (used for the public demo account). */
+  localOutboxOnly?: boolean;
   attachments?: Array<{
     filename: string;
     content: Buffer;
@@ -82,6 +84,14 @@ export async function sendSystemEmail(input: SendEmailInput): Promise<SendEmailR
   const pass = host.includes("gmail.com") ? rawPass.replace(/\s+/g, "") : rawPass;
   const from = (process.env.SMTP_FROM || "").trim() || (user ? `ExlAthena Billing <${user}>` : "ExlAthena Billing <no-reply@exlathena.com>");
   const isLocalLoopback = (host === "127.0.0.1" || host === "localhost") && !user;
+
+  if (input.localOutboxOnly) {
+    try {
+      return await writeToLocalDevOutbox(from, input);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
 
   try {
     const transporter = nodemailer.createTransport({

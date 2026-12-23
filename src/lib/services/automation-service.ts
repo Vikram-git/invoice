@@ -2,7 +2,8 @@ import { Prisma } from "@prisma/client";
 import QRCode from "qrcode";
 import type { z } from "zod";
 import { createTenantScopedToken, parseTenantScopedToken } from "../crypto";
-import { withCompanyRls, type TenantTx } from "../db";
+import { prismaSystem, withCompanyRls, type TenantTx } from "../db";
+import { DEMO_EMAIL } from "../demo";
 import { sendSystemEmail } from "../email";
 import {
   computeDueTerms,
@@ -78,8 +79,19 @@ export async function emailInvoicePdf(params: {
     ? `<p style="margin:12px 0;">${params.customMessage.trim()}</p>`
     : "";
 
+  // The public demo account must never send real email from the owner's SMTP mailbox.
+  let isDemoActor = false;
+  if (params.actorUserId) {
+    const actor = await prismaSystem.user.findUnique({
+      where: { id: params.actorUserId },
+      select: { email: true }
+    });
+    isDemoActor = actor?.email.toLowerCase() === DEMO_EMAIL;
+  }
+
   const sendRes = await sendSystemEmail({
     to: params.recipientEmail.trim(),
+    localOutboxOnly: isDemoActor,
     subject,
     text: `Dear ${ctxData.customer.legalName},\n\nPlease find attached Invoice ${invNo} dated ${formatDateDdMmYyyy(ctxData.invoiceDate)} for ${totalText} (Due: ${dueText}).\n\nRegards,\n${ctxData.company.legalName}`,
     html: `
