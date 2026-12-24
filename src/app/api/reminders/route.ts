@@ -8,6 +8,7 @@ import {
 } from "@/lib/rbac";
 import { jsonSafe } from "@/lib/serializers";
 import { runScheduledPaymentReminders } from "@/lib/services/automation-service";
+import { writeAuditLog } from "@/lib/audit";
 
 export async function GET() {
   try {
@@ -34,7 +35,7 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
-      action?: "run_now" | "toggle_rule" | "create_rule";
+      action?: "run_now" | "toggle_rule" | "create_rule" | "update_rule";
       ruleId?: string;
       isEnabled?: boolean;
       label?: string;
@@ -79,6 +80,35 @@ export async function POST(req: NextRequest) {
       return jsonSafe({ rule: updated });
     }
 
+    if (body.action === "update_rule" && body.ruleId) {
+      const label = String(body.label || "").trim();
+      const daysOffset = Number(body.daysOffset);
+      if (label.length < 2) {
+        return NextResponse.json({ error: "Rule name is required" }, { status: 400 });
+      }
+      if (!Number.isInteger(daysOffset) || daysOffset < -60 || daysOffset > 365) {
+        return NextResponse.json(
+          { error: "Days from due date must be a whole number between -60 and 365" },
+          { status: 400 }
+        );
+      }
+      const updated = await runTenantAction(WRITE_ROLES, async (ctx, tx) => {
+        const rule = await tx.paymentReminderRule.findFirst({
+          where: { id: body.ruleId, companyId: ctx.companyId }
+        });
+        if (!rule) throw new Error("Rule not found");
+        const clash = await tx.paymentReminderRule.findFirst({
+          where: { companyId: ctx.companyId, daysOffset, NOT: { id: rule.id } }
+        });
+        if (clash) throw new Error(`Another rule already runs at ${daysOffset} days ("${clash.label}")`);
+        return tx.paymentReminderRule.update({
+          where: { id: rule.id },
+          data: { label, daysOffset }
+        });
+      });
+      return jsonSafe({ rule: updated });
+    }
+
     if (body.action === "run_now") {
       const ctx = await requireCompanyContext(WRITE_ROLES);
       const summary = await runScheduledPaymentReminders(ctx.companyId);
@@ -86,6 +116,33 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ error: "Unknown reminder action" }, { status: 400 });
+  } catch (err) {
+    return jsonErrorResponse(err);
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const id = req.nextUrl.searchParams.get("id");
+    if (!id) {
+      return NextResponse.json({ error: "Missing rule id" }, { status: 400 });
+    }
+    await runTenantAction(WRITE_ROLES, async (ctx, tx) => {
+      const rule = await tx.paymentReminderRule.findFirst({
+        where: { id, companyId: ctx.companyId }
+      });
+      if (!rule) throw new Error("Rule not found");
+      await tx.paymentReminderRule.delete({ where: { id: rule.id } });
+      await writeAuditLog(tx, {
+        companyId: ctx.companyId,
+        actorUserId: ctx.userId,
+        action: "REMINDER_RULE_DELETED",
+        entityType: "PaymentReminderRule",
+        entityId: rule.id,
+        metadata: { label: rule.label, daysOffset: rule.daysOffset }
+      });
+    });
+    return NextResponse.json({ ok: true });
   } catch (err) {
     return jsonErrorResponse(err);
   }

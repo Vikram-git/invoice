@@ -142,7 +142,10 @@ export async function emailInvoicePdf(params: {
       action: sendRes.ok ? "INVOICE_EMAIL_SENT" : "INVOICE_EMAIL_FAILED",
       entityType: "Invoice",
       entityId: ctxData.id,
-      metadata: { recipientEmail: params.recipientEmail.trim(), status: log.status }
+      metadata: {
+        recipientEmail: params.recipientEmail.trim(),
+        status: log.status
+      }
     });
 
     return log;
@@ -347,7 +350,12 @@ export async function runScheduledPaymentReminders(
         if (diffDays === rule.daysOffset) {
           const reminderKey = `${inv.id}:offset:${rule.daysOffset}:${toIsoDateOnly(todayUtc)}`;
           const alreadySent = await tx.emailDeliveryLog.findFirst({
-            where: { companyId, invoiceId: inv.id, reminderKey, status: "SENT" }
+            where: {
+              companyId,
+              invoiceId: inv.id,
+              reminderKey,
+              status: "SENT"
+            }
           });
           if (!alreadySent) {
             toSend.push({
@@ -556,6 +564,7 @@ export async function createAndIssueSalesDocument(params: {
   companyId: string;
   actorUserId: string;
   input: SalesDocInputDto;
+  existingId?: string;
 }) {
   const created = await withCompanyRls(params.companyId, async (tx) => {
     const company = await tx.company.findUniqueOrThrow({
@@ -594,60 +603,93 @@ export async function createAndIssueSalesDocument(params: {
       }))
     });
 
-    const docNumber = await allocateNextDocumentNumber(tx, {
-      companyId: params.companyId,
-      docType: params.input.docType,
-      financialYear: fy
-    });
+    const existing = params.existingId
+      ? await tx.salesDocument.findFirst({
+          where: { id: params.existingId, companyId: params.companyId }
+        })
+      : null;
+    if (params.existingId) {
+      if (!existing) throw new Error("Document not found");
+      if (existing.status === "CONVERTED") {
+        throw new Error(
+          "This document is already converted to an invoice and cannot be edited"
+        );
+      }
+      if (existing.docType !== params.input.docType) {
+        throw new Error("Document type cannot be changed while editing");
+      }
+      await tx.salesDocumentLine.deleteMany({
+        where: { salesDocumentId: existing.id }
+      });
+    }
 
-    const doc = await tx.salesDocument.create({
-      data: {
+    const docNumber =
+      existing?.documentNumber ??
+      (await allocateNextDocumentNumber(tx, {
         companyId: params.companyId,
-        customerId: customer.id,
         docType: params.input.docType,
-        status: "ISSUED",
-        financialYear: fy,
-        documentNumber: docNumber,
-        issueDate,
-        validUntilDate: validUntil,
-        projectName: params.input.projectName || null,
-        poNumber: params.input.poNumber || null,
-        placeOfSupplyState: posState,
-        placeOfSupplyCode: params.input.placeOfSupplyCode,
-        taxRegime: calc.taxRegime,
-        gstRateBps,
-        currencyCode: params.input.currencyCode,
-        notes: params.input.notes || null,
-        taxableValuePaise: calc.taxableValuePaise,
-        cgstPaise: calc.cgstPaise,
-        sgstPaise: calc.sgstPaise,
-        igstPaise: calc.igstPaise,
-        roundOffPaise: calc.roundOffPaise,
-        totalPaise: calc.totalPaise,
-        amountInWords: calc.amountInWords,
-        createdByUserId: params.actorUserId,
-        lines: {
-          create: calc.lines.map((l) => ({
+        financialYear: fy
+      }));
+
+    const headerData = {
+      customerId: customer.id,
+      issueDate,
+      validUntilDate: validUntil,
+      projectName: params.input.projectName || null,
+      poNumber: params.input.poNumber || null,
+      placeOfSupplyState: posState,
+      placeOfSupplyCode: params.input.placeOfSupplyCode,
+      taxRegime: calc.taxRegime,
+      gstRateBps,
+      currencyCode: params.input.currencyCode,
+      notes: params.input.notes || null,
+      taxableValuePaise: calc.taxableValuePaise,
+      cgstPaise: calc.cgstPaise,
+      sgstPaise: calc.sgstPaise,
+      igstPaise: calc.igstPaise,
+      roundOffPaise: calc.roundOffPaise,
+      totalPaise: calc.totalPaise,
+      amountInWords: calc.amountInWords
+    };
+    const lineRows = calc.lines.map((l) => ({
+      companyId: params.companyId,
+      lineNumber: l.lineNumber,
+      itemType: l.itemType,
+      description: l.description,
+      sacOrHsnCode: l.sacOrHsnCode,
+      quantity: new Prisma.Decimal(l.quantity.toString()),
+      unitRatePaise: l.unitRatePaise,
+      discountPaise: l.discountPaise,
+      lineAmountPaise: l.lineAmountPaise,
+      taxRateBps: l.taxRateBps
+    }));
+
+    const doc = existing
+      ? await tx.salesDocument.update({
+          where: { id: existing.id },
+          data: { ...headerData, lines: { create: lineRows } },
+          include: { lines: true, customer: true, company: true }
+        })
+      : await tx.salesDocument.create({
+          data: {
+            ...headerData,
             companyId: params.companyId,
-            lineNumber: l.lineNumber,
-            itemType: l.itemType,
-            description: l.description,
-            sacOrHsnCode: l.sacOrHsnCode,
-            quantity: new Prisma.Decimal(l.quantity.toString()),
-            unitRatePaise: l.unitRatePaise,
-            discountPaise: l.discountPaise,
-            lineAmountPaise: l.lineAmountPaise,
-            taxRateBps: l.taxRateBps
-          }))
-        }
-      },
-      include: { lines: true, customer: true, company: true }
-    });
+            docType: params.input.docType,
+            status: "ISSUED",
+            financialYear: fy,
+            documentNumber: docNumber,
+            createdByUserId: params.actorUserId,
+            lines: { create: lineRows }
+          },
+          include: { lines: true, customer: true, company: true }
+        });
 
     await writeAuditLog(tx, {
       companyId: params.companyId,
       actorUserId: params.actorUserId,
-      action: `${params.input.docType}_ISSUED`,
+      action: existing
+        ? `${params.input.docType}_UPDATED`
+        : `${params.input.docType}_ISSUED`,
       entityType: "SalesDocument",
       entityId: doc.id,
       metadata: { documentNumber: docNumber, totalPaise: doc.totalPaise }
@@ -668,8 +710,7 @@ export async function createAndIssueSalesDocument(params: {
   }
 
   const renderModel = buildInvoiceRenderModel({
-    customTitle:
-      created.doc.docType === "QUOTATION" ? "QUOTATION" : "PROFORMA INVOICE",
+    customTitle: created.doc.docType === "QUOTATION" ? "QUOTATION" : "PROFORMA INVOICE",
     copyLabel: "CUSTOMER COPY",
     invoiceNumber: created.doc.documentNumber,
     status: "ISSUED",

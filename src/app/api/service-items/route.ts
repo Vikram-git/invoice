@@ -131,6 +131,53 @@ export async function POST(req: NextRequest) {
   }
 }
 
+export async function PATCH(req: NextRequest) {
+  try {
+    const id = req.nextUrl.searchParams.get("id");
+    if (!id) {
+      return NextResponse.json({ error: "Missing item id" }, { status: 400 });
+    }
+    const parsed = serviceItemSchema.safeParse(await req.json());
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || "Invalid item" },
+        { status: 400 }
+      );
+    }
+    const d = parsed.data;
+    const item = await runTenantAction(WRITE_ROLES, async (ctx, tx) => {
+      const existing = await tx.serviceItem.findFirst({
+        where: { id, companyId: ctx.companyId, isArchived: false }
+      });
+      if (!existing) throw new Error("Service item not found");
+      const updated = await tx.serviceItem.update({
+        where: { id: existing.id },
+        data: {
+          itemType: d.itemType,
+          name: d.name,
+          description: d.description,
+          sacOrHsnCode: d.sacOrHsnCode,
+          defaultRatePaise: BigInt(Math.round(d.defaultRateRupees * 100)),
+          defaultQty: new Prisma.Decimal(String(d.defaultQty)),
+          unit: d.unit || null,
+          taxRateBps: Math.round(d.taxRatePct * 100)
+        }
+      });
+      await writeAuditLog(tx, {
+        companyId: ctx.companyId,
+        actorUserId: ctx.userId,
+        action: "SERVICE_ITEM_UPDATED",
+        entityType: "ServiceItem",
+        entityId: updated.id
+      });
+      return updated;
+    });
+    return jsonSafe({ item });
+  } catch (err) {
+    return jsonErrorResponse(err);
+  }
+}
+
 export async function DELETE(req: NextRequest) {
   try {
     const id = req.nextUrl.searchParams.get("id");

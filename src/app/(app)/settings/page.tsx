@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button, Card, Input, Label, SelectNative } from "@/components/ui/primitives";
 import { PaymentMethodsPanel } from "@/components/payment-methods-panel";
 import { normalizePaymentMethods } from "@/lib/payment-methods";
+import { Trash2 } from "lucide-react";
 
 interface CompanyProfile {
   legalName: string;
@@ -39,7 +40,7 @@ interface CompanyProfile {
 interface MemberItem {
   id: string;
   role: string;
-  user: { name: string; email: string };
+  user: { id: string; name: string; email: string };
 }
 
 interface InviteItem {
@@ -160,13 +161,54 @@ export default function SettingsPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: inviteEmail, role: inviteRole })
     });
-    const d = (await res.json()) as { inviteUrl?: string; error?: string };
+    const d = (await res.json()) as { acceptUrl?: string; inviteUrl?: string; error?: string };
     if (!res.ok) {
       setError(d.error || "Invite failed");
       return;
     }
-    setLastInviteUrl(d.inviteUrl || "");
+    setLastInviteUrl(d.acceptUrl || d.inviteUrl || "");
     setInviteEmail("");
+    await loadAll();
+  }
+
+  async function updateMember(m: MemberItem, patch: { role?: string; isActive?: boolean }) {
+    if (
+      patch.isActive === false &&
+      !window.confirm(`Remove ${m.user.name} (${m.user.email}) from this company?`)
+    ) {
+      return;
+    }
+    setError("");
+    setMessage("");
+    const res = await fetch("/api/team", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ membershipId: m.id, ...patch })
+    });
+    const d = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setError(d.error || "Could not update team member");
+      return;
+    }
+    setMessage(
+      patch.isActive === false
+        ? `Removed ${m.user.name} from the team.`
+        : `Updated ${m.user.name}'s role to ${patch.role}.`
+    );
+    await loadAll();
+  }
+
+  async function revokeInvite(inv: InviteItem) {
+    if (!window.confirm(`Revoke the pending invitation for ${inv.email}?`)) return;
+    setError("");
+    setMessage("");
+    const res = await fetch(`/api/team?invitationId=${inv.id}`, { method: "DELETE" });
+    const d = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setError(d.error || "Could not revoke invitation");
+      return;
+    }
+    setMessage(`Revoked invitation for ${inv.email}.`);
     await loadAll();
   }
 
@@ -403,18 +445,49 @@ export default function SettingsPage() {
 
           <div className="divide-y divide-[#C9D3DF] text-xs">
             {members.map((m) => (
-              <div key={m.id} className="py-2 flex justify-between">
-                <span>
+              <div key={m.id} className="py-2 flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate">
                   <strong className="text-[#0A2540]">{m.user.name}</strong> (
                   {m.user.email})
                 </span>
-                <span className="font-semibold text-[#14B39A]">{m.role}</span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <SelectNative
+                    value={m.role}
+                    className="h-7 w-32 py-0 text-[11px] font-semibold text-[#14B39A]"
+                    onChange={(e) => void updateMember(m, { role: e.target.value })}
+                  >
+                    <option value="OWNER">Owner</option>
+                    <option value="ADMIN">Admin</option>
+                    <option value="ACCOUNTANT">Accountant</option>
+                    <option value="VIEWER">Viewer</option>
+                  </SelectNative>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    title="Remove from team"
+                    className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                    onClick={() => void updateMember(m, { isActive: false })}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </span>
               </div>
             ))}
             {invites.map((inv) => (
-              <div key={inv.id} className="py-2 flex justify-between text-[#5A6B80]">
+              <div key={inv.id} className="py-2 flex items-center justify-between text-[#5A6B80]">
                 <span>Pending invite: {inv.email}</span>
-                <span>{inv.role}</span>
+                <span className="flex items-center gap-1.5">
+                  {inv.role}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    title="Revoke invitation"
+                    className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                    onClick={() => void revokeInvite(inv)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </span>
               </div>
             ))}
           </div>

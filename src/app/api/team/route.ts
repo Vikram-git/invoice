@@ -93,6 +93,12 @@ export async function PATCH(req: NextRequest) {
     if (!target) {
       return NextResponse.json({ error: "Member not found" }, { status: 404 });
     }
+    if (target.userId === ctx.userId && body.role && body.role !== target.role) {
+      return NextResponse.json(
+        { error: "You cannot change your own role" },
+        { status: 400 }
+      );
+    }
     if (target.userId === ctx.userId && body.isActive === false) {
       return NextResponse.json(
         { error: "Owner cannot deactivate their own membership" },
@@ -120,6 +126,33 @@ export async function PATCH(req: NextRequest) {
     );
 
     return jsonSafe({ membership: row });
+  } catch (err) {
+    return jsonErrorResponse(err);
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const invitationId = req.nextUrl.searchParams.get("invitationId");
+    if (!invitationId) {
+      return NextResponse.json({ error: "Missing invitation id" }, { status: 400 });
+    }
+    await runTenantAction(ADMIN_ROLES, async (ctx, tx) => {
+      const inv = await tx.companyInvitation.findFirst({
+        where: { id: invitationId, companyId: ctx.companyId, acceptedAt: null }
+      });
+      if (!inv) throw new Error("Invitation not found");
+      await tx.companyInvitation.delete({ where: { id: inv.id } });
+      await writeAuditLog(tx, {
+        companyId: ctx.companyId,
+        actorUserId: ctx.userId,
+        action: "INVITATION_REVOKED",
+        entityType: "CompanyInvitation",
+        entityId: inv.id,
+        metadata: { email: inv.email, role: inv.role }
+      });
+    });
+    return NextResponse.json({ ok: true });
   } catch (err) {
     return jsonErrorResponse(err);
   }

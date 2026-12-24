@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { InvoiceStatus } from "@prisma/client";
+import { InvoiceStatus } from "@prisma/client";
 import { parseDateInputToUtc } from "@/lib/indian-format";
 import {
   ALL_ROLES,
@@ -15,7 +15,10 @@ export async function GET(req: NextRequest) {
   try {
     const sp = req.nextUrl.searchParams;
     const q = (sp.get("q") || "").trim();
-    const status = (sp.get("status") || "").trim() as InvoiceStatus | "";
+    const rawStatus = (sp.get("status") || "").trim();
+    const status = (Object.values(InvoiceStatus) as string[]).includes(rawStatus)
+      ? (rawStatus as InvoiceStatus)
+      : "";
     const fromStr = sp.get("from");
     const toStr = sp.get("to");
 

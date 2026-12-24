@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Button, Card, Input, Label, SelectNative, Textarea } from "@/components/ui/primitives";
-import { Plus, Upload } from "lucide-react";
+import { Pencil, Plus, Trash2, Upload } from "lucide-react";
 
 interface ServiceRow {
   id: string;
@@ -12,8 +12,36 @@ interface ServiceRow {
   sacOrHsnCode: string;
   defaultRatePaise: string;
   defaultQty: string;
+  unit: string | null;
   taxRateBps: number;
 }
+
+const EMPTY_ITEM_FORM = {
+  itemType: "SERVICE" as "SERVICE" | "GOODS",
+  name: "",
+  description: "",
+  sacOrHsnCode: "998314",
+  defaultRateRupees: 50000,
+  defaultQty: 1,
+  taxRatePct: 18
+};
+
+const DEMO_ITEM_FORM = {
+  itemType: "SERVICE" as "SERVICE" | "GOODS",
+  name: "Data Engineering Sprint",
+  description: "Data pipeline build, ETL automation & warehouse modelling – 2-week sprint",
+  sacOrHsnCode: "998314",
+  defaultRateRupees: 120000,
+  defaultQty: 1,
+  taxRatePct: 18
+};
+
+const DEMO_ITEMS_CSV = [
+  "itemType,name,description,sacOrHsnCode,defaultRateRupees,defaultQty,taxRatePct",
+  "SERVICE,MLOps Retainer,Managed MLOps & model monitoring retainer,998313,125000,1,18",
+  "SERVICE,UI/UX Design Sprint,Product UX research & high-fidelity Figma design sprint,998391,90000,1,18",
+  "GOODS,Rugged Field Tablet,10-inch IP67 rugged Android tablet for field teams,847130,38000,5,18"
+].join("\n");
 
 interface SacRef {
   code: string;
@@ -26,18 +54,11 @@ export default function ServicesCataloguePage() {
   const [sacCodes, setSacCodes] = useState<SacRef[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [showImport, setShowImport] = useState(false);
-  const [csvText, setCsvText] = useState(
-    "itemType,name,description,sacOrHsnCode,defaultRateRupees,defaultQty,taxRatePct\nSERVICE,MLOps Retainer,Managed MLOps & model monitoring retainer,998313,125000,1,18"
-  );
-  const [form, setForm] = useState({
-    itemType: "SERVICE" as "SERVICE" | "GOODS",
-    name: "",
-    description: "",
-    sacOrHsnCode: "998314",
-    defaultRateRupees: 50000,
-    defaultQty: 1,
-    taxRatePct: 18
-  });
+  const [csvText, setCsvText] = useState(DEMO_ITEMS_CSV);
+  const [form, setForm] = useState(EMPTY_ITEM_FORM);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
 
   const loadData = useCallback(async () => {
     const [resItems, resRef] = await Promise.all([
@@ -54,29 +75,89 @@ export default function ServicesCataloguePage() {
     void loadData();
   }, [loadData]);
 
+  function startAdd() {
+    setEditingId(null);
+    setForm(EMPTY_ITEM_FORM);
+    setShowAdd(!showAdd || editingId !== null);
+  }
+
+  function startEdit(it: ServiceRow) {
+    setError("");
+    setInfo("");
+    setEditingId(it.id);
+    setForm({
+      itemType: it.itemType,
+      name: it.name,
+      description: it.description,
+      sacOrHsnCode: it.sacOrHsnCode,
+      defaultRateRupees: Number(it.defaultRatePaise) / 100,
+      defaultQty: Number(it.defaultQty),
+      taxRatePct: it.taxRateBps / 100
+    });
+    setShowAdd(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function closeForm() {
+    setShowAdd(false);
+    setEditingId(null);
+    setForm(EMPTY_ITEM_FORM);
+  }
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch("/api/service-items", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(form)
-    });
-    if (res.ok) {
-      setShowAdd(false);
-      await loadData();
+    setError("");
+    setInfo("");
+    const res = await fetch(
+      editingId ? `/api/service-items?id=${editingId}` : "/api/service-items",
+      {
+        method: editingId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form)
+      }
+    );
+    const data = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      setError(data.error || "Could not save item");
+      return;
     }
+    setInfo(editingId ? "Item updated." : "Item added to catalogue.");
+    closeForm();
+    await loadData();
+  }
+
+  async function handleDelete(it: ServiceRow) {
+    if (!window.confirm(`Delete "${it.name}" from the catalogue? Existing invoices are not affected.`)) return;
+    setError("");
+    setInfo("");
+    const res = await fetch(`/api/service-items?id=${it.id}`, { method: "DELETE" });
+    const data = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      setError(data.error || "Could not delete item");
+      return;
+    }
+    if (editingId === it.id) closeForm();
+    setInfo(`Deleted "${it.name}".`);
+    await loadData();
   }
 
   async function handleImport() {
-    const res = await fetch("/api/service-items", {
+    setError("");
+    setInfo("");
+    const res = await fetch("/api/service-items?csv=1", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "import_csv", csvText })
+      body: JSON.stringify({ csv: csvText })
     });
-    if (res.ok) {
-      setShowImport(false);
-      await loadData();
+    const data = (await res.json()) as { error?: string; importedCount?: number; errors?: string[] };
+    if (!res.ok) {
+      setError(data.error || "CSV import failed");
+      return;
     }
+    const msg = [`Imported ${data.importedCount ?? 0} item(s).`];
+    if (data.errors?.length) msg.push(`Problems: ${data.errors.join("; ")}`);
+    setInfo(msg.join(" "));
+    await loadData();
   }
 
   return (
@@ -94,15 +175,31 @@ export default function ServicesCataloguePage() {
           <Button variant="outline" onClick={() => setShowImport(!showImport)}>
             <Upload className="h-3.5 w-3.5" /> Import CSV
           </Button>
-          <Button variant="teal" onClick={() => setShowAdd(!showAdd)}>
+          <Button variant="teal" onClick={startAdd}>
             <Plus className="h-3.5 w-3.5" /> Add Catalogue Item
           </Button>
         </div>
       </div>
 
+      {error && (
+        <div className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+          {error}
+        </div>
+      )}
+      {info && (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+          {info}
+        </div>
+      )}
+
       {showImport && (
         <Card className="p-4 space-y-3">
-          <h2 className="text-sm font-bold">Import Catalogue CSV</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold">Import Catalogue CSV</h2>
+            <Button variant="outline" size="sm" onClick={() => setCsvText(DEMO_ITEMS_CSV)}>
+              Fill demo data
+            </Button>
+          </div>
           <Textarea
             rows={4}
             value={csvText}
@@ -118,6 +215,16 @@ export default function ServicesCataloguePage() {
       {showAdd && (
         <Card className="p-5">
           <form onSubmit={handleCreate} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-3 flex items-center justify-between">
+              <h2 className="text-sm font-bold text-[#0A2540]">
+                {editingId ? "Edit Catalogue Item" : "New Catalogue Item"}
+              </h2>
+              {!editingId && (
+                <Button type="button" variant="outline" size="sm" onClick={() => setForm(DEMO_ITEM_FORM)}>
+                  Fill demo data
+                </Button>
+              )}
+            </div>
             <div>
               <Label>Type</Label>
               <SelectNative
@@ -195,11 +302,11 @@ export default function ServicesCataloguePage() {
               />
             </div>
             <div className="sm:col-span-3 flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setShowAdd(false)}>
+              <Button type="button" variant="outline" onClick={closeForm}>
                 Cancel
               </Button>
               <Button type="submit" variant="teal">
-                Save Item
+                {editingId ? "Update Item" : "Save Item"}
               </Button>
             </div>
           </form>
@@ -215,6 +322,7 @@ export default function ServicesCataloguePage() {
               <th className="px-4 py-3 font-semibold">SAC / HSN</th>
               <th className="px-4 py-3 font-semibold text-right">Default Rate</th>
               <th className="px-4 py-3 font-semibold text-right">GST</th>
+              <th className="px-4 py-3 font-semibold text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#C9D3DF]">
@@ -233,6 +341,22 @@ export default function ServicesCataloguePage() {
                   })}
                 </td>
                 <td className="px-4 py-3 text-right">{it.taxRateBps / 100}%</td>
+                <td className="px-4 py-3">
+                  <div className="flex justify-end gap-1.5">
+                    <Button variant="outline" size="sm" onClick={() => startEdit(it)}>
+                      <Pencil className="h-3.5 w-3.5" /> Edit
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      title="Delete"
+                      className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                      onClick={() => void handleDelete(it)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>

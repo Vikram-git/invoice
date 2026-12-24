@@ -162,6 +162,7 @@ export function InvoiceDetailClient({
   }
 
   async function handleDeleteDraft() {
+    if (!window.confirm("Delete this draft invoice? This cannot be undone.")) return;
     setBusy(true);
     const res = await fetch(`/api/invoices/${invoiceId}`, { method: "DELETE" });
     setBusy(false);
@@ -198,6 +199,30 @@ export function InvoiceDetailClient({
         return;
       }
       setMessage("Payment recorded and invoice balance updated.");
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVoidPayment(paymentId: string) {
+    const reason = window.prompt(
+      "Reason for voiding this payment (kept in the audit log):",
+      "Entered in error"
+    );
+    if (reason === null) return;
+    setError("");
+    setMessage("");
+    setBusy(true);
+    try {
+      const params = new URLSearchParams({ id: paymentId, reason: reason.trim() || "Voided" });
+      const res = await fetch(`/api/payments?${params.toString()}`, { method: "DELETE" });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(data.error || "Could not void payment");
+        return;
+      }
+      setMessage("Payment voided and invoice balance recalculated.");
       router.refresh();
     } finally {
       setBusy(false);
@@ -429,12 +454,25 @@ export function InvoiceDetailClient({
                           {p.paymentDate.slice(0, 10)} · {p.paymentMode}{" "}
                           {p.referenceNumber ? `(${p.referenceNumber})` : ""}
                         </span>
-                        <span className="font-semibold">
-                          {(
-                            (Number(p.amountReceivedPaise) +
-                              Number(p.tdsDeductedPaise)) /
-                            100
-                          ).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                        <span className="flex items-center gap-1.5">
+                          <span className="font-semibold">
+                            {(
+                              (Number(p.amountReceivedPaise) +
+                                Number(p.tdsDeductedPaise)) /
+                              100
+                            ).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </span>
+                          {!p.isVoided && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              title="Void this payment"
+                              onClick={() => void handleVoidPayment(p.id)}
+                              className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-red-600 no-underline hover:bg-red-50 disabled:opacity-50"
+                            >
+                              Void
+                            </button>
+                          )}
                         </span>
                       </div>
                     ))}

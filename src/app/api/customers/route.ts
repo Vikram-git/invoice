@@ -58,7 +58,16 @@ export async function POST(req: NextRequest) {
 
       const imported = await runTenantAction(WRITE_ROLES, async (ctx, tx) => {
         let count = 0;
+        let skipped = 0;
         const errors: string[] = [];
+        const existingNames = new Set(
+          (
+            await tx.customer.findMany({
+              where: { companyId: ctx.companyId, isArchived: false },
+              select: { legalName: true }
+            })
+          ).map((c) => c.legalName.trim().toLowerCase())
+        );
 
         for (let idx = 0; idx < parsedCsv.data.length; idx++) {
           const row = parsedCsv.data[idx] || {};
@@ -95,6 +104,11 @@ export async function POST(req: NextRequest) {
           }
 
           const d = candidate.data;
+          if (existingNames.has(d.legalName.trim().toLowerCase())) {
+            skipped += 1;
+            continue;
+          }
+          existingNames.add(d.legalName.trim().toLowerCase());
           await tx.customer.create({
             data: {
               companyId: ctx.companyId,
@@ -124,10 +138,10 @@ export async function POST(req: NextRequest) {
           action: "CUSTOMERS_CSV_IMPORTED",
           entityType: "Customer",
           entityId: "bulk",
-          metadata: { importedCount: count, errorCount: errors.length }
+          metadata: { importedCount: count, skippedCount: skipped, errorCount: errors.length }
         });
 
-        return { importedCount: count, errors };
+        return { importedCount: count, skippedCount: skipped, errors };
       });
 
       return jsonSafe(imported, 201);

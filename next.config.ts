@@ -4,6 +4,10 @@ const nextConfig: NextConfig = {
   output: "standalone",
   // File tracing misses the require.mjs files of these packages (loaded via package
   // "exports" from exceljs' dependency tree); without them every route importing exceljs crashes.
+  // Never bundle local runtime data (embedded Postgres, MinIO, mail outbox, uploaded files) into the build.
+  outputFileTracingExcludes: {
+    "/**": ["./.data/**", "./storage-local/**", "./.git/**", "./tests/**", "./reference/**"]
+  },
   outputFileTracingIncludes: {
     "/**": [
       "./node_modules/.pnpm/generator-function@*/node_modules/generator-function/**",
