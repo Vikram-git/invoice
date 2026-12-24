@@ -1,5 +1,6 @@
 import { chromium, type Browser } from "playwright";
 import fs from "fs";
+import path from "path";
 import type { InvoiceRenderModel } from "./invoice-template-model";
 import { renderStandaloneInvoiceHtml } from "./invoice-html";
 import { logger } from "../logger";
@@ -7,14 +8,51 @@ import { logger } from "../logger";
 let sharedBrowser: Browser | null = null;
 
 function resolveChromiumExecutable(): string | undefined {
-  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+  if (
+    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH &&
+    fs.existsSync(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH)
+  ) {
     return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
   }
+
+  // Prefer Playwright's own downloaded Chromium if `playwright install` was run.
+  try {
+    const bundled = chromium.executablePath();
+    if (bundled && fs.existsSync(bundled)) {
+      return undefined;
+    }
+  } catch {
+    // Fall through to installed system browsers.
+  }
+
+  const pf = process.env.PROGRAMFILES || "C:\\Program Files";
+  const pfx86 = process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)";
+  const localApp = process.env.LOCALAPPDATA || "";
+
   const candidates = [
+    // Windows (Chrome & pre-installed Microsoft Edge)
+    path.win32.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+    path.win32.join(pfx86, "Google", "Chrome", "Application", "chrome.exe"),
+    localApp
+      ? path.win32.join(localApp, "Google", "Chrome", "Application", "chrome.exe")
+      : "",
+    path.win32.join(pfx86, "Microsoft", "Edge", "Application", "msedge.exe"),
+    path.win32.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+    localApp
+      ? path.win32.join(localApp, "Microsoft", "Edge", "Application", "msedge.exe")
+      : "",
+    // Linux
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-  ];
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/microsoft-edge",
+    // macOS
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium"
+  ].filter(Boolean);
+
   for (const p of candidates) {
     if (fs.existsSync(p)) {
       return p;
@@ -73,7 +111,15 @@ export async function renderInvoicePdfBuffer(model: InvoiceRenderModel): Promise
       await context.close();
     }
   } catch (err) {
-    if (process.env.ALLOW_STRUCTURAL_PDF_FALLBACK === "true") {
+    sharedBrowser = null;
+    const strictChromium =
+      process.env.STRICT_CHROMIUM_PDF === "true" ||
+      process.env.ALLOW_STRUCTURAL_PDF_FALLBACK === "false";
+    if (!strictChromium) {
+      logger.warn(
+        "Playwright Chromium unavailable; falling back to native A4 vector PDF renderer",
+        { error: err instanceof Error ? err.message : String(err) }
+      );
       return generateNativeVectorA4Pdf(model);
     }
     logger.error("Playwright Chromium PDF rendering failed", {

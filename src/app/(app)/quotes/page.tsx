@@ -3,7 +3,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Card, Input, Label, SelectNative, StatusBadge } from "@/components/ui/primitives";
-import { ArrowRight, Download, Pencil, Plus, Trash2, X } from "lucide-react";
+import {
+  ArrowRight,
+  Download,
+  Mail,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Trash2,
+  X
+} from "lucide-react";
 
 type DocType = "QUOTATION" | "PROFORMA";
 
@@ -31,7 +40,7 @@ interface QuoteRow {
   totalPaise: string;
   convertedInvoiceId: string | null;
   customerId: string;
-  customer: { legalName: string };
+  customer: { legalName: string; email?: string | null; phone?: string | null };
   lines: QuoteLineRow[];
 }
 
@@ -123,6 +132,15 @@ export default function QuotesPage() {
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [form, setForm] = useState(defaultForm());
+  const [shareDoc, setShareDoc] = useState<{
+    doc: QuoteRow;
+    mode: "email" | "whatsapp";
+  } | null>(null);
+  const [shareEmail, setShareEmail] = useState("");
+  const [sharePhone, setSharePhone] = useState("");
+  const [shareNote, setShareNote] = useState("");
+  const [sharing, setSharing] = useState(false);
+  const [waResultUrl, setWaResultUrl] = useState("");
 
   const loadData = useCallback(async () => {
     const [qRes, cRes] = await Promise.all([fetch("/api/quotes"), fetch("/api/customers")]);
@@ -281,6 +299,83 @@ export default function QuotesPage() {
     }
   }
 
+  function openQuoteShare(d: QuoteRow, mode: "email" | "whatsapp") {
+    setError("");
+    setInfo("");
+    setWaResultUrl("");
+    setShareDoc({ doc: d, mode });
+    setShareEmail(d.customer.email || "");
+    setSharePhone(d.customer.phone || "");
+    setShareNote("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function submitQuoteShare(e: React.FormEvent) {
+    e.preventDefault();
+    if (!shareDoc) return;
+    setError("");
+    setInfo("");
+    setSharing(true);
+    try {
+      const d = shareDoc.doc;
+      const label = d.documentNumber || d.docType;
+      if (shareDoc.mode === "email") {
+        const res = await fetch("/api/quotes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "email",
+            salesDocumentId: d.id,
+            recipientEmail: shareEmail.trim(),
+            customMessage: shareNote.trim() || undefined
+          })
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          log?: { providerMessageId?: string | null };
+        };
+        if (!res.ok) {
+          setError(data.error || "Could not send email");
+          return;
+        }
+        const isOutbox =
+          data.log?.providerMessageId?.includes("@exlathena.local") ?? false;
+        setInfo(
+          isOutbox
+            ? `${label} PDF queued in local outbox for ${shareEmail.trim()}.`
+            : `Sent ${label} PDF to ${shareEmail.trim()}.`
+        );
+        setShareDoc(null);
+        await loadData();
+      } else {
+        const res = await fetch("/api/quotes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "whatsapp",
+            salesDocumentId: d.id,
+            recipientPhone: sharePhone.trim(),
+            customMessage: shareNote.trim() || undefined
+          })
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          whatsappUrl?: string;
+        };
+        if (!res.ok || !data.whatsappUrl) {
+          setError(data.error || "Could not prepare WhatsApp message");
+          return;
+        }
+        setWaResultUrl(data.whatsappUrl);
+        setInfo(`WhatsApp message ready for ${label}.`);
+        window.open(data.whatsappUrl, "_blank", "noopener,noreferrer");
+        await loadData();
+      }
+    } finally {
+      setSharing(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between">
@@ -305,6 +400,105 @@ export default function QuotesPage() {
         <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
           {info}
         </div>
+      )}
+
+      {shareDoc && (
+        <Card className="p-4 border-[#14B39A]/50 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="text-sm font-bold text-[#0A2540]">
+              {shareDoc.mode === "email"
+                ? `Send ${shareDoc.doc.documentNumber || shareDoc.doc.docType} via Email`
+                : `Send ${shareDoc.doc.documentNumber || shareDoc.doc.docType} to WhatsApp`}{" "}
+              <span className="font-normal text-xs text-[#5A6B80]">
+                ({shareDoc.doc.customer.legalName})
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setShareDoc(null);
+                setWaResultUrl("");
+              }}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+          <form
+            onSubmit={submitQuoteShare}
+            className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
+          >
+            {shareDoc.mode === "email" ? (
+              <div>
+                <Label>Recipient Email *</Label>
+                <Input
+                  type="email"
+                  placeholder="client@company.in"
+                  value={shareEmail}
+                  onChange={(e) => setShareEmail(e.target.value)}
+                  required
+                />
+              </div>
+            ) : (
+              <div>
+                <Label>WhatsApp Number</Label>
+                <Input
+                  type="tel"
+                  placeholder="+91 98201 44510 (optional)"
+                  value={sharePhone}
+                  onChange={(e) => setSharePhone(e.target.value)}
+                />
+              </div>
+            )}
+            <div>
+              <Label>Optional Note</Label>
+              <Input
+                placeholder="Sharing our proposal for your review..."
+                value={shareNote}
+                onChange={(e) => setShareNote(e.target.value)}
+              />
+            </div>
+            <div className="flex gap-2">
+              {shareDoc.mode === "email" ? (
+                <Button type="submit" variant="teal" disabled={sharing || !shareEmail.trim()}>
+                  <Mail className="h-3.5 w-3.5" /> {sharing ? "Sending…" : "Send Email (PDF)"}
+                </Button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={sharing}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#16A34A] px-4 text-xs font-semibold text-white hover:bg-[#15803D] disabled:opacity-50"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />{" "}
+                  {sharing ? "Preparing…" : "Send to WhatsApp"}
+                </button>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setShareDoc(null);
+                  setWaResultUrl("");
+                }}
+              >
+                Close
+              </Button>
+            </div>
+          </form>
+          {waResultUrl && (
+            <div className="flex items-center justify-end">
+              <a
+                href={waResultUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded bg-[#16A34A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D]"
+              >
+                <MessageCircle className="h-3.5 w-3.5" /> Open WhatsApp ↗
+              </a>
+            </div>
+          )}
+        </Card>
       )}
 
       {showAdd && (
@@ -567,6 +761,22 @@ export default function QuotesPage() {
                         >
                           <Download className="h-3 w-3" /> PDF
                         </a>
+                        <button
+                          type="button"
+                          title="Send PDF via Email"
+                          onClick={() => openQuoteShare(d, "email")}
+                          className="inline-flex items-center gap-1 rounded border border-[#C9D3DF] px-2 py-1 text-[11px] font-medium text-[#0A2540] hover:bg-[#F4F6F9]"
+                        >
+                          <Mail className="h-3 w-3 text-[#14B39A]" /> Email
+                        </button>
+                        <button
+                          type="button"
+                          title="Send to WhatsApp"
+                          onClick={() => openQuoteShare(d, "whatsapp")}
+                          className="inline-flex items-center gap-1 rounded bg-[#16A34A] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#15803D]"
+                        >
+                          <MessageCircle className="h-3 w-3" /> WhatsApp
+                        </button>
                         {locked ? (
                           d.convertedInvoiceId && (
                             <Button

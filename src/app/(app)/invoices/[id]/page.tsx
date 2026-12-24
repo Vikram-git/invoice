@@ -203,6 +203,11 @@ export default async function InvoiceDetailPage({
     (invoice.customer.contactEmailOrPhone?.includes("@")
       ? invoice.customer.contactEmailOrPhone.split(/[,\s]+/).find((s) => s.includes("@")) || ""
       : "");
+  const maybePhone =
+    invoice.customer.phone?.trim() ||
+    (invoice.customer.contactEmailOrPhone && !invoice.customer.contactEmailOrPhone.includes("@")
+      ? invoice.customer.contactEmailOrPhone.trim()
+      : "");
 
   return (
     <InvoiceDetailClient
@@ -213,6 +218,7 @@ export default async function InvoiceDetailPage({
       totalPaise={invoice.totalPaise.toString()}
       balanceDuePaise={invoice.balanceDuePaise.toString()}
       customerEmail={maybeEmail}
+      customerPhone={maybePhone}
       irn={invoice.irn}
       eInvoice={{
         ackNo: invoice.ackNo,

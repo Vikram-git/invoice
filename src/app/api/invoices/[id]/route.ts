@@ -102,6 +102,7 @@ export async function POST(
         | "duplicate"
         | "cancel"
         | "email"
+        | "whatsapp"
         | "share_link"
         | "share"
         | "generate_irn"
@@ -109,12 +110,21 @@ export async function POST(
       reason?: string;
       recipientEmail?: string;
       toEmail?: string;
+      recipientPhone?: string;
+      phone?: string;
       customMessage?: string;
       expiresInDays?: number;
       allowPaymentLink?: boolean;
     };
 
     const ctx = await requireCompanyContext(WRITE_ROLES);
+    const fwdHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+    const rawProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const isPublicHost = Boolean(
+      fwdHost && !fwdHost.startsWith("localhost") && !fwdHost.startsWith("127.0.0.1")
+    );
+    const fwdProto = isPublicHost ? "https" : rawProto || "http";
+    const origin = fwdHost ? `${fwdProto}://${fwdHost}` : req.nextUrl.origin;
 
     if (body.action === "issue") {
       const issued = await issueDraftInvoice({
@@ -165,7 +175,9 @@ export async function POST(
         invoiceId: id,
         recipientEmail,
         customMessage: body.customMessage,
-        actorUserId: ctx.userId
+        actorUserId: ctx.userId,
+        baseUrl: origin,
+        isPublicHost
       });
       if (log.status === "FAILED") {
         return jsonSafe(
@@ -176,15 +188,17 @@ export async function POST(
       return jsonSafe({ log });
     }
 
-    if (body.action === "share_link" || body.action === "share") {
-      // Behind a tunnel/reverse proxy, nextUrl.origin is the internal address; prefer forwarded headers.
-      const fwdHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-      const rawProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-      const isPublicHost = Boolean(
-        fwdHost && !fwdHost.startsWith("localhost") && !fwdHost.startsWith("127.0.0.1")
-      );
-      const fwdProto = isPublicHost ? "https" : rawProto || "http";
-      const origin = fwdHost ? `${fwdProto}://${fwdHost}` : req.nextUrl.origin;
+    if (
+      body.action === "whatsapp" ||
+      body.action === "share_link" ||
+      body.action === "share"
+    ) {
+      const recipientPhone =
+        body.recipientPhone !== undefined
+          ? body.recipientPhone
+          : body.phone !== undefined
+            ? body.phone
+            : undefined;
       const share = await runTenantAction(WRITE_ROLES, (c, tx) =>
         createInvoiceShareLink(tx, {
           companyId: c.companyId,
@@ -192,7 +206,10 @@ export async function POST(
           actorUserId: c.userId,
           expiresInDays: body.expiresInDays ?? 30,
           allowPaymentLink: body.allowPaymentLink ?? true,
-          baseUrl: origin
+          baseUrl: origin,
+          recipientPhone,
+          customMessage: body.customMessage,
+          channel: body.action === "whatsapp" ? "WHATSAPP" : "LINK"
         })
       );
       return jsonSafe(share);

@@ -20,6 +20,7 @@ import {
   Download,
   Edit3,
   Mail,
+  MessageCircle,
   Printer,
   QrCode,
   Share2,
@@ -60,6 +61,7 @@ export function InvoiceDetailClient({
   totalPaise,
   balanceDuePaise,
   customerEmail,
+  customerPhone = "",
   irn,
   eInvoice,
   modelOriginal,
@@ -77,6 +79,7 @@ export function InvoiceDetailClient({
   totalPaise: string;
   balanceDuePaise: string;
   customerEmail: string;
+  customerPhone?: string;
   irn: string | null;
   eInvoice: {
     ackNo: string | null;
@@ -113,12 +116,16 @@ export function InvoiceDetailClient({
   const [payMode, setPayMode] = useState("NEFT");
   const [payRef, setPayRef] = useState("");
 
-  // Email state
+  // Email & WhatsApp state
   const [toEmail, setToEmail] = useState(customerEmail);
   const [emailNote, setEmailNote] = useState("");
+  const [waPhone, setWaPhone] = useState(customerPhone);
+  const [waNote, setWaNote] = useState("");
   const [shareUrl, setShareUrl] = useState("");
   const [whatsappUrl, setWhatsappUrl] = useState("");
+  const [whatsappText, setWhatsappText] = useState("");
   const [copiedShare, setCopiedShare] = useState(false);
+  const [copiedWaText, setCopiedWaText] = useState(false);
 
   // Credit/Debit Note state
   const [noteType, setNoteType] = useState<"CREDIT" | "DEBIT">("CREDIT");
@@ -148,6 +155,7 @@ export function InvoiceDetailClient({
         invoice?: { id: string };
         shareUrl?: string;
         whatsappUrl?: string;
+        whatsappText?: string;
         log?: { status?: string; providerMessageId?: string | null };
       };
       if (!res.ok) {
@@ -482,10 +490,18 @@ export function InvoiceDetailClient({
             )}
 
             {/* Email & WhatsApp Sharing */}
-            <Card className="p-4 space-y-3">
+            <Card className="p-4 space-y-3.5">
               <h2 className="text-xs font-bold uppercase tracking-wider text-[#14B39A]">
-                Share Invoice (Email / Link / WhatsApp)
+                Send Invoice — Email &amp; WhatsApp
               </h2>
+
+              {status === "DRAFT" && (
+                <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                  Issue the final GST invoice above first to send it by Email or WhatsApp.
+                </div>
+              )}
+
+              {/* 1. Send Email */}
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -501,33 +517,93 @@ export function InvoiceDetailClient({
                     setMessage(
                       isLocalOutbox
                         ? `Invoice PDF queued for ${toEmail.trim()} (saved to local dev outbox — configure SMTP in .env for external email delivery).`
-                        : `Sent invoice PDF to ${toEmail.trim()}`
+                        : `Sent invoice PDF & online link to ${toEmail.trim()}`
                     );
                     setEmailNote("");
                   }
                 }}
                 className="space-y-2"
               >
+                <Label className="text-[11px] font-semibold text-[#0A2540]">
+                  1. Send PDF via Email
+                </Label>
                 <div className="flex gap-2">
                   <Input
                     type="email"
                     placeholder="accounts@client.in"
                     value={toEmail}
                     onChange={(e) => setToEmail(e.target.value)}
+                    disabled={status === "DRAFT"}
                     required
                   />
                   <Button
                     type="submit"
+                    variant="teal"
                     size="sm"
-                    disabled={busy || !toEmail.trim()}
+                    disabled={busy || status === "DRAFT" || !toEmail.trim()}
                   >
-                    <Mail className="h-3.5 w-3.5" /> {busy ? "Sending..." : "Send"}
+                    <Mail className="h-3.5 w-3.5" /> {busy ? "Sending..." : "Send Email"}
                   </Button>
                 </div>
                 <Input
                   placeholder="Optional message to include in email..."
                   value={emailNote}
+                  disabled={status === "DRAFT"}
                   onChange={(e) => setEmailNote(e.target.value)}
+                />
+              </form>
+
+              {/* 2. Send to WhatsApp */}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const res = await postInvoiceAction({
+                    action: "whatsapp",
+                    recipientPhone: waPhone.trim(),
+                    customMessage: waNote.trim() || undefined,
+                    expiresInDays: 30,
+                    allowPaymentLink: true
+                  });
+                  if (res?.whatsappUrl) {
+                    setShareUrl(res.shareUrl || "");
+                    setWhatsappUrl(res.whatsappUrl);
+                    setWhatsappText(res.whatsappText || "");
+                    setCopiedShare(false);
+                    setCopiedWaText(false);
+                    setMessage(
+                      waPhone.trim()
+                        ? `Prepared WhatsApp invoice link for ${waPhone.trim()} — opening WhatsApp.`
+                        : "Prepared WhatsApp invoice link — choose the recipient in WhatsApp."
+                    );
+                    window.open(res.whatsappUrl, "_blank", "noopener,noreferrer");
+                  }
+                }}
+                className="space-y-2 border-t border-[#C9D3DF] pt-3"
+              >
+                <Label className="text-[11px] font-semibold text-[#0A2540]">
+                  2. Send to WhatsApp (with 30-day PDF &amp; UPI link)
+                </Label>
+                <div className="flex gap-2">
+                  <Input
+                    type="tel"
+                    placeholder="+91 98201 44510 (or leave blank to pick chat)"
+                    value={waPhone}
+                    disabled={status === "DRAFT"}
+                    onChange={(e) => setWaPhone(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || status === "DRAFT"}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[#16A34A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] disabled:opacity-50"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" /> Send to WhatsApp
+                  </button>
+                </div>
+                <Input
+                  placeholder="Optional note for WhatsApp message..."
+                  value={waNote}
+                  disabled={status === "DRAFT"}
+                  onChange={(e) => setWaNote(e.target.value)}
                 />
               </form>
 
@@ -535,22 +611,24 @@ export function InvoiceDetailClient({
                 variant="outline"
                 size="sm"
                 className="w-full"
-                disabled={busy}
+                disabled={busy || status === "DRAFT"}
                 onClick={async () => {
                   const res = await postInvoiceAction({
                     action: "share_link",
+                    recipientPhone: waPhone.trim() || undefined,
                     expiresInDays: 30,
                     allowPaymentLink: true
                   });
                   if (res?.shareUrl) {
                     setShareUrl(res.shareUrl);
                     setWhatsappUrl(res.whatsappUrl || "");
+                    setWhatsappText(res.whatsappText || "");
                     setCopiedShare(false);
-                    setMessage("Generated 30-day customer view link & WhatsApp message.");
+                    setMessage("Generated 30-day customer view link.");
                   }
                 }}
               >
-                <Share2 className="h-3.5 w-3.5" /> Generate Expiring View Link &amp; WhatsApp
+                <Share2 className="h-3.5 w-3.5" /> Generate 30-Day Customer View Link Only
               </Button>
 
               {shareUrl && (
@@ -573,6 +651,24 @@ export function InvoiceDetailClient({
                     >
                       <Copy className="h-3 w-3" /> {copiedShare ? "Copied!" : "Copy Link"}
                     </Button>
+                    {whatsappText && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(whatsappText);
+                            setCopiedWaText(true);
+                            setTimeout(() => setCopiedWaText(false), 2000);
+                          } catch {
+                            setCopiedWaText(false);
+                          }
+                        }}
+                      >
+                        <Copy className="h-3 w-3" /> {copiedWaText ? "Copied!" : "Copy Message"}
+                      </Button>
+                    )}
                     <a
                       href={shareUrl}
                       target="_blank"
@@ -586,9 +682,9 @@ export function InvoiceDetailClient({
                         href={whatsappUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center rounded bg-emerald-600 px-3 py-1 text-white font-semibold text-xs hover:bg-emerald-700"
+                        className="inline-flex items-center gap-1 rounded bg-[#16A34A] px-3 py-1 text-white font-semibold text-xs hover:bg-[#15803D]"
                       >
-                        Share via WhatsApp →
+                        <MessageCircle className="h-3 w-3" /> Open WhatsApp ↗
                       </a>
                     )}
                   </div>

@@ -32,12 +32,28 @@ import { allocateNextDocumentNumber } from "./numbering";
 export type SalesDocInputDto = z.infer<typeof salesDocumentInputSchema>;
 export type RecurringScheduleInputDto = z.infer<typeof recurringScheduleInputSchema>;
 
+export function normalizeWhatsappPhone(
+  rawPhone?: string | null,
+  country = "India"
+): string {
+  let digits = (rawPhone || "").replace(/[^0-9]/g, "");
+  if (digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10 && country.toLowerCase() === "india") {
+    return `91${digits}`;
+  }
+  return digits;
+}
+
 export async function emailInvoicePdf(params: {
   companyId: string;
   invoiceId: string;
   recipientEmail: string;
   customMessage?: string;
   actorUserId?: string;
+  baseUrl?: string;
+  isPublicHost?: boolean;
 }) {
   const ctxData = await withCompanyRls(params.companyId, async (tx) => {
     const inv = await tx.invoice.findFirst({
@@ -53,10 +69,15 @@ export async function emailInvoicePdf(params: {
     return inv;
   });
 
-  let pdfBytes: Buffer;
+  let pdfBytes: Buffer | null = null;
   if (ctxData.originalPdfKey) {
-    pdfBytes = await getPrivateObjectBuffer(ctxData.originalPdfKey);
-  } else {
+    try {
+      pdfBytes = await getPrivateObjectBuffer(ctxData.originalPdfKey);
+    } catch {
+      pdfBytes = null;
+    }
+  }
+  if (!pdfBytes) {
     const model = await withCompanyRls(params.companyId, (tx) =>
       buildRenderModelFromInvoiceRecord(
         tx,
@@ -66,6 +87,25 @@ export async function emailInvoicePdf(params: {
       )
     );
     pdfBytes = await renderInvoicePdfBuffer(model);
+  }
+
+  let viewUrl = "";
+  if (params.baseUrl && params.actorUserId) {
+    try {
+      const share = await withCompanyRls(params.companyId, (tx) =>
+        createInvoiceShareLink(tx, {
+          companyId: params.companyId,
+          invoiceId: ctxData.id,
+          actorUserId: params.actorUserId!,
+          expiresInDays: 30,
+          allowPaymentLink: true,
+          baseUrl: params.baseUrl
+        })
+      );
+      viewUrl = share.shareUrl;
+    } catch {
+      viewUrl = "";
+    }
   }
 
   const invNo = ctxData.invoiceNumber || ctxData.id;
@@ -78,8 +118,12 @@ export async function emailInvoicePdf(params: {
   const bodyNote = params.customMessage?.trim()
     ? `<p style="margin:12px 0;">${params.customMessage.trim()}</p>`
     : "";
+  const onlineLinkHtml = viewUrl
+    ? `<p style="margin:16px 0;"><a href="${viewUrl}" style="display:inline-block;background:#14B39A;color:#ffffff;text-decoration:none;padding:9px 16px;border-radius:6px;font-weight:bold;font-size:13px;">View Invoice Online &amp; Download PDF</a></p>`
+    : "";
+  const onlineLinkText = viewUrl ? `\nView online & download PDF: ${viewUrl}\n` : "";
 
-  // The public demo account must never send real email from the owner's SMTP mailbox.
+  // On public demo deployments, never send external email from the owner's SMTP mailbox.
   let isDemoActor = false;
   if (params.actorUserId) {
     const actor = await prismaSystem.user.findUnique({
@@ -91,9 +135,9 @@ export async function emailInvoicePdf(params: {
 
   const sendRes = await sendSystemEmail({
     to: params.recipientEmail.trim(),
-    localOutboxOnly: isDemoActor,
+    localOutboxOnly: isDemoActor && Boolean(params.isPublicHost),
     subject,
-    text: `Dear ${ctxData.customer.legalName},\n\nPlease find attached Invoice ${invNo} dated ${formatDateDdMmYyyy(ctxData.invoiceDate)} for ${totalText} (Due: ${dueText}).\n\nRegards,\n${ctxData.company.legalName}`,
+    text: `Dear ${ctxData.customer.legalName},\n\n${params.customMessage?.trim() ? `${params.customMessage.trim()}\n\n` : ""}Please find attached Invoice ${invNo} dated ${formatDateDdMmYyyy(ctxData.invoiceDate)} for ${totalText} (Due: ${dueText}).${onlineLinkText}\nRegards,\n${ctxData.company.legalName}`,
     html: `
       <div style="font-family:Arial,sans-serif;color:#0A2540;max-width:600px;">
         <h2 style="margin-bottom:4px;">${ctxData.company.legalName}</h2>
@@ -102,6 +146,7 @@ export async function emailInvoicePdf(params: {
         <p>Dear ${ctxData.customer.legalName},</p>
         ${bodyNote}
         <p>Please find attached invoice <strong>${invNo}</strong> dated <strong>${formatDateDdMmYyyy(ctxData.invoiceDate)}</strong> for <strong>${totalText}</strong> (Due: <strong>${dueText}</strong>).</p>
+        ${onlineLinkHtml}
         <p style="font-size:12px;color:#5A6B80;">Please quote the invoice number with your payment.</p>
       </div>
     `,
@@ -161,6 +206,9 @@ export async function createInvoiceShareLink(
     expiresInDays?: number;
     allowPaymentLink?: boolean;
     baseUrl?: string;
+    recipientPhone?: string;
+    customMessage?: string;
+    channel?: "LINK" | "WHATSAPP";
   }
 ) {
   const inv = await tx.invoice.findFirst({
@@ -204,12 +252,19 @@ export async function createInvoiceShareLink(
     currencyCode: inv.currencyCode
   });
   const dueText = inv.dueDate ? formatDateDdMmYyyy(inv.dueDate) : "As per PO";
-  const waText = `Hello ${inv.customer.legalName}, Invoice ${inv.invoiceNumber} for ${totalText} (Due: ${dueText}) from ${inv.company.legalName} is ready: ${shareUrl}`;
-  const rawDigits = (inv.customer.phone || "").replace(/[^0-9]/g, "");
-  const phoneDigits =
-    rawDigits.length === 10 && inv.customer.country.toLowerCase() === "india"
-      ? `91${rawDigits}`
-      : rawDigits;
+  const customNote = params.customMessage?.trim()
+    ? `${params.customMessage.trim()}\n\n`
+    : "";
+  const waText = `Hello ${inv.customer.legalName},\n${customNote}Invoice *${inv.invoiceNumber}* for *${totalText}* (Due: ${dueText}) from *${inv.company.legalName}* is ready:\n${shareUrl}`;
+  const fallbackPhoneFromContact =
+    inv.customer.contactEmailOrPhone && !inv.customer.contactEmailOrPhone.includes("@")
+      ? inv.customer.contactEmailOrPhone
+      : "";
+  const chosenPhone =
+    params.recipientPhone !== undefined
+      ? params.recipientPhone
+      : inv.customer.phone || fallbackPhoneFromContact;
+  const phoneDigits = normalizeWhatsappPhone(chosenPhone, inv.customer.country);
   const whatsappUrl = phoneDigits
     ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(waText)}`
     : `https://wa.me/?text=${encodeURIComponent(waText)}`;
@@ -217,13 +272,31 @@ export async function createInvoiceShareLink(
   await writeAuditLog(tx, {
     companyId: params.companyId,
     actorUserId: params.actorUserId,
-    action: "SHARE_LINK_CREATED",
+    action: params.channel === "WHATSAPP" ? "INVOICE_WHATSAPP_SHARED" : "SHARE_LINK_CREATED",
     entityType: "DocumentShareLink",
     entityId: link.id,
-    metadata: { invoiceId: inv.id, expiresAt: expiresAt.toISOString() }
+    metadata: {
+      invoiceId: inv.id,
+      expiresAt: expiresAt.toISOString(),
+      ...(phoneDigits ? { recipientPhone: phoneDigits } : {})
+    }
   });
 
-  return { shareLink: link, rawToken, shareUrl, whatsappUrl };
+  if (params.channel === "WHATSAPP" && inv.status === "ISSUED") {
+    await tx.invoice.update({
+      where: { id: inv.id },
+      data: { status: "SENT", sentAt: new Date() }
+    });
+  }
+
+  return {
+    shareLink: link,
+    rawToken,
+    shareUrl,
+    whatsappUrl,
+    whatsappText: waText,
+    normalizedPhone: phoneDigits
+  };
 }
 
 export async function resolveCustomerShareToken(rawToken: string) {
@@ -857,4 +930,263 @@ export async function convertSalesDocumentToDraftInvoice(
   });
 
   return draft;
+}
+
+export async function emailSalesDocumentPdf(params: {
+  companyId: string;
+  salesDocumentId: string;
+  recipientEmail: string;
+  customMessage?: string;
+  actorUserId?: string;
+  isPublicHost?: boolean;
+}) {
+  const doc = await withCompanyRls(params.companyId, async (tx) => {
+    const found = await tx.salesDocument.findFirst({
+      where: { id: params.salesDocumentId, companyId: params.companyId },
+      include: {
+        company: true,
+        customer: true,
+        lines: { orderBy: { lineNumber: "asc" } }
+      }
+    });
+    if (!found) throw new Error("Document not found");
+    return found;
+  });
+
+  let pdfBytes: Buffer | null = null;
+  if (doc.pdfStorageKey) {
+    try {
+      pdfBytes = await getPrivateObjectBuffer(doc.pdfStorageKey);
+    } catch {
+      pdfBytes = null;
+    }
+  }
+
+  if (!pdfBytes) {
+    let logoDataUri: string | null = null;
+    if (doc.company.logoStorageKey) {
+      try {
+        const buf = await getPrivateObjectBuffer(doc.company.logoStorageKey);
+        logoDataUri = `data:image/png;base64,${buf.toString("base64")}`;
+      } catch {
+        logoDataUri = null;
+      }
+    }
+    const renderModel = buildInvoiceRenderModel({
+      customTitle: doc.docType === "QUOTATION" ? "QUOTATION" : "PROFORMA INVOICE",
+      copyLabel: "ORIGINAL FOR RECIPIENT",
+      invoiceNumber: doc.documentNumber,
+      status: "ISSUED",
+      invoiceDate: doc.issueDate,
+      dueDays: 15,
+      referenceLabel: "PO / Ref.",
+      poNumber: doc.poNumber,
+      poDate: null,
+      projectName: doc.projectName,
+      reverseCharge: false,
+      placeOfSupplyState: doc.placeOfSupplyState,
+      placeOfSupplyCode: doc.placeOfSupplyCode,
+      gstRateBps: doc.gstRateBps,
+      currencyCode: doc.currencyCode,
+      tdsNote: doc.company.defaultTdsNote,
+      otherNotes: doc.notes,
+      issuer: {
+        legalName: doc.company.legalName,
+        addressLine1: doc.company.addressLine1,
+        addressLine2: doc.company.addressLine2,
+        stateName: doc.company.stateName,
+        stateCode: doc.company.stateCode,
+        isGstRegistered: doc.company.isGstRegistered,
+        gstin: doc.company.gstin,
+        pan: doc.company.pan,
+        cin: doc.company.cin,
+        udyamNumber: doc.company.udyamNumber,
+        email: doc.company.email,
+        website: doc.company.website,
+        phone: doc.company.phone,
+        signingForText: doc.company.signingForText,
+        signatoryName: doc.company.signatoryName,
+        signatoryDesignation: doc.company.signatoryDesignation,
+        logoStorageKey: doc.company.logoStorageKey,
+        signatureStorageKey: doc.company.signatureStorageKey
+      },
+      bank: {
+        bankAccountName: doc.company.bankAccountName,
+        bankName: doc.company.bankName,
+        bankAccountNumber: doc.company.bankAccountNumber,
+        bankIfsc: doc.company.bankIfsc,
+        bankBranch: doc.company.bankBranch
+      },
+      customer: {
+        legalName: doc.customer.legalName,
+        addressLine1: doc.customer.addressLine1,
+        addressLine2: doc.customer.addressLine2,
+        addressLine3: doc.customer.addressLine3,
+        stateName: doc.customer.stateName,
+        stateCode: doc.customer.stateCode,
+        gstin: doc.customer.gstin,
+        pan: doc.customer.pan,
+        contactPerson: doc.customer.contactPerson,
+        contactEmailOrPhone: doc.customer.contactEmailOrPhone
+      },
+      logoDataUri,
+      lines: doc.lines.map((l) => ({
+        itemType: l.itemType,
+        description: l.description,
+        sacOrHsnCode: l.sacOrHsnCode,
+        quantity: l.quantity.toString(),
+        unitRatePaise: l.unitRatePaise,
+        discountPaise: l.discountPaise,
+        taxRateBps: l.taxRateBps
+      }))
+    });
+    pdfBytes = await renderInvoicePdfBuffer(renderModel);
+  }
+
+  const label = doc.docType === "QUOTATION" ? "Quotation" : "Proforma Invoice";
+  const docNo = doc.documentNumber || label;
+  const totalText = formatIndianMoneyPaise(doc.totalPaise, {
+    showCurrencySymbol: true,
+    currencyCode: doc.currencyCode
+  });
+  const validText = doc.validUntilDate
+    ? formatDateDdMmYyyy(doc.validUntilDate)
+    : "15 days from issue";
+  const subject = `${label} ${docNo} from ${doc.company.legalName} (${totalText})`;
+  const bodyNote = params.customMessage?.trim()
+    ? `<p style="margin:12px 0;">${params.customMessage.trim()}</p>`
+    : "";
+
+  let isDemoActor = false;
+  if (params.actorUserId) {
+    const actor = await prismaSystem.user.findUnique({
+      where: { id: params.actorUserId },
+      select: { email: true }
+    });
+    isDemoActor = actor?.email.toLowerCase() === DEMO_EMAIL;
+  }
+
+  const sendRes = await sendSystemEmail({
+    to: params.recipientEmail.trim(),
+    localOutboxOnly: isDemoActor && Boolean(params.isPublicHost),
+    subject,
+    text: `Dear ${doc.customer.legalName},\n\n${params.customMessage?.trim() ? `${params.customMessage.trim()}\n\n` : ""}Please find attached ${label} ${docNo} dated ${formatDateDdMmYyyy(doc.issueDate)} for ${totalText} (Valid until: ${validText}).\n\nRegards,\n${doc.company.legalName}`,
+    html: `
+      <div style="font-family:Arial,sans-serif;color:#0A2540;max-width:600px;">
+        <h2 style="margin-bottom:4px;">${doc.company.legalName}</h2>
+        <p style="color:#5A6B80;margin-top:0;">${label} ${docNo}</p>
+        <hr style="border:none;border-top:2px solid #14B39A;" />
+        <p>Dear ${doc.customer.legalName},</p>
+        ${bodyNote}
+        <p>Please find attached <strong>${label} ${docNo}</strong> dated <strong>${formatDateDdMmYyyy(doc.issueDate)}</strong> for <strong>${totalText}</strong> (Valid until: <strong>${validText}</strong>).</p>
+      </div>
+    `,
+    attachments: [
+      {
+        filename: `${docNo.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf`,
+        content: pdfBytes,
+        contentType: "application/pdf"
+      }
+    ]
+  });
+
+  return withCompanyRls(params.companyId, async (tx) => {
+    const log = await tx.emailDeliveryLog.create({
+      data: {
+        companyId: params.companyId,
+        category: "QUOTE",
+        recipientEmail: params.recipientEmail.trim(),
+        subject,
+        status: sendRes.ok ? "SENT" : "FAILED",
+        providerMessageId: sendRes.messageId || null,
+        errorMessage: sendRes.error || null,
+        triggeredByUserId: params.actorUserId || null
+      }
+    });
+
+    if (sendRes.ok && doc.status === "ISSUED") {
+      await tx.salesDocument.update({
+        where: { id: doc.id },
+        data: { status: "SENT" }
+      });
+    }
+
+    await writeAuditLog(tx, {
+      companyId: params.companyId,
+      actorUserId: params.actorUserId ?? null,
+      action: sendRes.ok ? "SALES_DOC_EMAIL_SENT" : "SALES_DOC_EMAIL_FAILED",
+      entityType: "SalesDocument",
+      entityId: doc.id,
+      metadata: { recipientEmail: params.recipientEmail.trim(), status: log.status }
+    });
+
+    return log;
+  });
+}
+
+export async function shareSalesDocumentWhatsapp(
+  tx: TenantTx,
+  params: {
+    companyId: string;
+    salesDocumentId: string;
+    actorUserId: string;
+    recipientPhone?: string;
+    customMessage?: string;
+  }
+) {
+  const doc = await tx.salesDocument.findFirst({
+    where: { id: params.salesDocumentId, companyId: params.companyId },
+    include: {
+      company: true,
+      customer: true,
+      lines: { orderBy: { lineNumber: "asc" } }
+    }
+  });
+  if (!doc) throw new Error("Document not found");
+
+  const label = doc.docType === "QUOTATION" ? "Quotation" : "Proforma Invoice";
+  const docNo = doc.documentNumber || label;
+  const totalText = formatIndianMoneyPaise(doc.totalPaise, {
+    showCurrencySymbol: true,
+    currencyCode: doc.currencyCode
+  });
+  const validText = doc.validUntilDate
+    ? formatDateDdMmYyyy(doc.validUntilDate)
+    : "15 days from issue";
+  const customNote = params.customMessage?.trim()
+    ? `${params.customMessage.trim()}\n\n`
+    : "";
+  const itemsSummary = doc.lines
+    .slice(0, 3)
+    .map((l) => `• ${l.description}`)
+    .join("\n");
+  const waText = `Hello ${doc.customer.legalName},\n${customNote}*${label} ${docNo}* from *${doc.company.legalName}*\nAmount: *${totalText}* (incl. GST)\nValid until: ${validText}${doc.projectName ? `\nProject: ${doc.projectName}` : ""}${itemsSummary ? `\n\n${itemsSummary}` : ""}`;
+  const chosenPhone =
+    params.recipientPhone !== undefined ? params.recipientPhone : doc.customer.phone;
+  const phoneDigits = normalizeWhatsappPhone(chosenPhone, doc.customer.country);
+  const whatsappUrl = phoneDigits
+    ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(waText)}`
+    : `https://wa.me/?text=${encodeURIComponent(waText)}`;
+
+  if (doc.status === "ISSUED") {
+    await tx.salesDocument.update({
+      where: { id: doc.id },
+      data: { status: "SENT" }
+    });
+  }
+
+  await writeAuditLog(tx, {
+    companyId: params.companyId,
+    actorUserId: params.actorUserId,
+    action: "SALES_DOC_WHATSAPP_SHARED",
+    entityType: "SalesDocument",
+    entityId: doc.id,
+    metadata: {
+      docType: doc.docType,
+      documentNumber: doc.documentNumber,
+      ...(phoneDigits ? { recipientPhone: phoneDigits } : {})
+    }
+  });
+
+  return { whatsappUrl, whatsappText: waText, normalizedPhone: phoneDigits };
 }

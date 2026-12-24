@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "next dev -H 127.0.0.1",
     "build": "prisma generate && next build",
-    "start": "cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && (cp .env .next/standalone/.env 2>/dev/null || true) && HOSTNAME=127.0.0.1 node .next/standalone/server.js",
+    "start": "node scripts/start-standalone.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",
     "db:generate": "prisma generate",
